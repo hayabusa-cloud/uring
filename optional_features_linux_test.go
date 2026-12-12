@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 
 	"code.hybscloud.com/iofd"
 	"code.hybscloud.com/iox"
@@ -316,4 +318,49 @@ func TestRegisterBufRingWithMinLeft(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestQueryRingLayouts(t *testing.T) {
+	ring := newTestRing(t)
+
+	// A 16-byte result can be an SCQ record or a prefix of the ZCRX record.
+	// Compare the fields with a direct query for the intended selector.
+	query := func(op uint32, dst unsafe.Pointer, size uintptr) uint32 {
+		t.Helper()
+		var pin runtime.Pinner
+		pin.Pin(dst)
+		defer pin.Unpin()
+		hdr := uring.QueryHdr{QueryOp: op, QueryData: uint64(uintptr(dst)), Size: uint32(size)}
+		if _, errno := zcall.IoUringRegister(uintptr(ring.RingFD()), uring.IORING_REGISTER_QUERY, unsafe.Pointer(&hdr), 0); errno != 0 {
+			t.Fatalf("query %d: errno %d", op, errno)
+		}
+		if hdr.Result == -int32(zcall.EOPNOTSUPP) && hdr.Size == 0 {
+			return 0
+		}
+		if hdr.Result != 0 || hdr.Size != uint32(size) {
+			t.Fatalf("query %d: result %d, size %d, want 0 and %d", op, hdr.Result, hdr.Size, size)
+		}
+		return hdr.Size
+	}
+
+	var scq uring.QuerySCQ
+	scq.ResultSize = query(uring.IO_URING_QUERY_SCQ, unsafe.Pointer(&scq), unsafe.Offsetof(scq.ResultSize))
+	if got, err := ring.QuerySCQ(); scq.ResultSize == 0 {
+		if got != nil || !errors.Is(err, uring.ErrNotSupported) {
+			t.Errorf("QuerySCQ: got %+v, %v, want nil, ErrNotSupported", got, err)
+		}
+	} else if err != nil || got == nil || *got != scq {
+		t.Errorf("QuerySCQ: got %+v, %v, want %+v", got, err, scq)
+	}
+
+	var zcrx uring.QueryZCRX
+	zcrx.ResultSize = query(uring.IO_URING_QUERY_ZCRX, unsafe.Pointer(&zcrx), unsafe.Offsetof(zcrx.ResultSize))
+	if got, err := ring.QueryZCRX(); zcrx.ResultSize == 0 {
+		if got != nil || !errors.Is(err, uring.ErrNotSupported) {
+			t.Errorf("QueryZCRX: got %+v, %v, want nil, ErrNotSupported", got, err)
+		}
+	} else if err != nil || got == nil || *got != zcrx {
+		t.Errorf("QueryZCRX: got %+v, %v, want %+v", got, err, zcrx)
+	}
+	t.Logf("kernel query sizes: SCQ=%d ZCRX=%d", scq.ResultSize, zcrx.ResultSize)
 }

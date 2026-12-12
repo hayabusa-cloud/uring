@@ -69,7 +69,11 @@ WAITID accepts `P_ALL`, `P_PID`, `P_PGID`, or `P_PIDFD`. IDs fit signed 32-bit: 
 
 The default `MultiIssuers=false` requires one owner locked to an OS thread from before `Start` through `Stop`, including submission, enter/wait and resize. `New` creates a disabled ring; `Start` binds the issuer when enabling it. This mode avoids shared-submit synchronization. Select `MultiIssuers=true` for shared submission or Linux-task migration. Never treat wrong-issuer `EEXIST` as success or would-block.
 
-After `Start`, `SupportsOpcode` reads the cached request probe. `QueryOpcodes` returns namespace bounds and masks. Check setup, registration, target and wrapper support separately. Optional SQE128 changes the SQE stride. Context retention still copies only the 64-byte base SQE. Extended user bytes belong to the context.
+After `Start`, use `SupportsOpcode` to check a request against the cached probe. `QueryOpcodes` reports exclusive bounds and flag masks. An opcode below `NrRequestOpcodes` can still be unsupported. Check that `ResultSize` covers each field you read. [Query and probe tests](../../io_uring_linux_test.go#L28)
+
+`QuerySCQ` describes the shared ring header. Use `ring.Features` for the current entry counts and SQE width. `QueryZCRX` describes kernel capabilities and the refill queue header. Device support still depends on registration. Both queries return nil and `ErrNotSupported` when unavailable. [Layout tests](../../optional_features_linux_test.go#L323)
+
+`SqeFlags` covers common `IOSQE_*` flags. Check operation-specific flags, setup, registration, target and wrapper support separately. Optional SQE128 changes the SQE stride. Context retention still copies only the 64-byte base SQE. Extended user bytes belong to the context.
 
 Choose the command representation once after startup. The opcode below also identifies the operation in a direct completion context.
 
@@ -79,7 +83,7 @@ Choose the command representation once after startup. The opcode below also iden
 | `UringCmdInline` | 128 | `IORING_OP_URING_CMD` | Copy up to 80 bytes into the SQE |
 | `UringCmd128` | 128 | `IORING_OP_URING_CMD128` | Copy up to 80 bytes into the SQE |
 
-In the [TCP example](../../README.md#choosing-a-command-after-startup), `SIOCINQ` needs no data. Inspect the matched CQE for the unread byte count or error. A pipe can reject the same command without changing the probe. [Command tests](../../optional_features_linux_test.go#L22)
+In the [TCP example](../../README.md#choosing-a-command-after-startup), `SIOCINQ` needs no data. Inspect the matched CQE for the unread byte count or error. A pipe can reject the same command without changing the probe. [Command tests](../../optional_features_linux_test.go#L24)
 
 Version strings alone establish no usable capability. ZCRX control/query records and receive-page sizing depend on the actual kernel feature result and wrapper path.
 

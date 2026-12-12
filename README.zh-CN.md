@@ -173,7 +173,7 @@ if completionErr != nil {
 
 ### 启动后选择命令
 
-`Start` 成功后，`ring.SupportsOpcode(op)` 读取缓存的探测结果。`QueryOpcodes` 返回数量和标志掩码。下面两种命令都能查询 TCP 套接字 `fd` 的未读字节数。若要使用宽命令，提交前需同时检查槽位宽度和 opcode 支持情况。
+`Start` 成功后，`ring.SupportsOpcode(op)` 读取缓存的探测结果。`QueryOpcodes` 返回操作码上限和标志掩码。即使操作码小于上限，内核也未必支持它。下面两种命令都能查询 TCP 套接字 `fd` 的未读字节数。若要使用宽命令，提交前需同时检查槽位宽度和 opcode 支持情况。
 
 ```go
 useWide := wantWide && ring.Features.SQEBytes == 128 &&

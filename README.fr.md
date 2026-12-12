@@ -173,7 +173,7 @@ Opérations :
 
 ### Choisir une commande après le démarrage
 
-Après `Start`, `ring.SupportsOpcode(op)` consulte le résultat du sondage initial. `QueryOpcodes` renvoie des décomptes et des masques de flags. Les deux commandes ci-dessous permettent de connaître le nombre d’octets à lire sur la socket TCP `fd`. Pour utiliser le format étendu, vérifiez la largeur de l’entrée et la prise en charge de l’opcode avant la soumission.
+Après `Start`, `ring.SupportsOpcode(op)` consulte le résultat du sondage initial. `QueryOpcodes` indique les bornes des opcodes et les masques de flags. Même en dessous de la borne, un opcode peut ne pas être pris en charge. Les deux commandes ci-dessous permettent de connaître le nombre d’octets à lire sur la socket TCP `fd`. Pour utiliser le format étendu, vérifiez la largeur de l’entrée et la prise en charge de l’opcode avant la soumission.
 
 ```go
 useWide := wantWide && ring.Features.SQEBytes == 128 &&

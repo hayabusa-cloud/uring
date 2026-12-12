@@ -173,7 +173,7 @@ if completionErr != nil {
 
 ### 起動後のコマンド選択
 
-`Start` 後は `ring.SupportsOpcode(op)` で起動時の probe 結果を参照できます。`QueryOpcodes` は opcode 数とフラグマスクを返します。下のどちらのコマンドでも、TCP ソケット `fd` の未読バイト数を取得できます。拡張形式を使う場合は、発行前にスロット幅と opcode の対応状況を確認します。
+`Start` 後は `ring.SupportsOpcode(op)` で起動時の probe 結果を参照できます。`QueryOpcodes` は opcode の上限とフラグマスクを返します。上限未満でも、カーネルがその opcode に対応しているとは限りません。下のどちらのコマンドでも、TCP ソケット `fd` の未読バイト数を取得できます。拡張形式を使う場合は、発行前にスロット幅と opcode の対応状況を確認します。
 
 ```go
 useWide := wantWide && ring.Features.SQEBytes == 128 &&

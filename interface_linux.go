@@ -1464,22 +1464,22 @@ func (ur *Uring) SupportsOpcode(op uint8) bool {
 	return ur.ioUring.supportsOpcode(op)
 }
 
-// QueryOpcodes returns opcode counts and kernel feature and flag masks.
-// Use [Uring.SupportsOpcode] to check an individual request opcode.
+// QueryOpcodes returns exclusive opcode bounds and kernel flag masks.
+// Use [Uring.SupportsOpcode] to check support within the request range.
 func (ur *Uring) QueryOpcodes() (*QueryOpcode, error) {
 	return ur.queryOpcodes()
 }
 
-// QueryZCRX queries the kernel for ZCRX (zero-copy receive) capabilities.
-// Returns information about supported ZCRX features and configuration.
-// Requires kernel 6.19+.
+// QueryZCRX reports zero-copy receive capabilities and refill queue layout
+// (Linux 6.19+). It returns nil and [ErrNotSupported] if the query is unavailable.
+// Device and queue support are checked separately at registration.
 func (ur *Uring) QueryZCRX() (*QueryZCRX, error) {
 	return ur.queryZCRX()
 }
 
-// QuerySCQ queries the kernel for SQ/CQ ring information.
-// Returns header size and alignment requirements for shared rings.
-// Requires kernel 6.19+.
+// QuerySCQ reports the size and alignment of the shared SQ/CQ header
+// (Linux 6.19+). It returns nil and [ErrNotSupported] if the query is unavailable.
+// For the current ring's entry counts and SQE width, use [Features].
 func (ur *Uring) QuerySCQ() (*QuerySCQ, error) {
 	return ur.querySCQ()
 }

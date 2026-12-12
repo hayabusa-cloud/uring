@@ -173,7 +173,7 @@ Operaciones:
 
 ### Elección del comando tras el arranque
 
-Después de `Start`, `ring.SupportsOpcode(op)` consulta el resultado del sondeo inicial. `QueryOpcodes` devuelve recuentos y máscaras de flags. Ambos comandos del ejemplo consultan los bytes sin leer en el socket TCP `fd`. Para usar el formato ampliado, compruebe el ancho de la entrada y el soporte del opcode antes del envío.
+Después de `Start`, `ring.SupportsOpcode(op)` consulta el resultado del sondeo inicial. `QueryOpcodes` indica los límites de los opcodes y las máscaras de flags. Un opcode por debajo del límite puede no estar admitido. Ambos comandos del ejemplo consultan los bytes sin leer en el socket TCP `fd`. Para usar el formato ampliado, compruebe el ancho de la entrada y el soporte del opcode antes del envío.
 
 ```go
 useWide := wantWide && ring.Features.SQEBytes == 128 &&
