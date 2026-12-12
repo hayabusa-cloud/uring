@@ -1177,11 +1177,14 @@ func TestImmediateTimeoutFields(t *testing.T) {
 	}
 }
 
-func TestOptionalBufferFields(t *testing.T) {
+func TestBufRingMinLeftLayout(t *testing.T) {
 	var reg ioUringBufReg
 	if unsafe.Sizeof(reg) != 40 || unsafe.Offsetof(reg.minLeft) != 16 {
 		t.Fatalf("buffer registration size=%d min_left offset=%d", unsafe.Sizeof(reg), unsafe.Offsetof(reg.minLeft))
 	}
+}
+
+func TestFixedSocketFDFields(t *testing.T) {
 	ring := newWrapperSyntheticSubmitRing(t, 1)
 	ring.bufs = [][]byte{make([]byte, 8), make([]byte, 8)}
 	ctx := PackDirect(0, 0, 42, 0)
@@ -1210,6 +1213,36 @@ func TestOptionalBufferFields(t *testing.T) {
 		if got := *ring.sq.sqeAt(0); got != want || allocs != 0 {
 			t.Fatalf("got %+v with %v allocs, want %+v with zero allocs", got, allocs, want)
 		}
+	}
+}
+
+func TestFixedSocketFDOptions(t *testing.T) {
+	// Check the encoding even when the running kernel rejects fixed-buffer I/O.
+	ring := newWrapperSyntheticSubmitRing(t, 2)
+	ring.bufs = [][]byte{make([]byte, 8), make([]byte, 8)}
+	pool := NewContextPools(1)
+	ind, ext := pool.Indirect(), pool.Extended()
+	defer pool.PutIndirect(ind)
+	defer pool.PutExtended(ext)
+	send, recv := PackIndirect(ind), PackExtended(ext)
+	opts := []OpOptionFunc{WithFlags(IOSQE_FIXED_FILE), WithOffset(1), WithN(4), WithIOPrio(IORING_RECVSEND_POLL_FIRST)}
+	if err := ring.SendFixedFD(send, 0, 1, opts...); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.ReceiveFixedFD(recv, 0, 1, opts...); err != nil {
+		t.Fatal(err)
+	}
+	want := ioUringSqe{
+		opcode: IORING_OP_SEND, flags: IOSQE_FIXED_FILE, userData: send.Raw(),
+		ioprio:   IORING_RECVSEND_FIXED_BUF | IORING_RECVSEND_POLL_FIRST,
+		bufIndex: 1, addr: uint64(uintptr(unsafe.Pointer(&ring.bufs[1][1]))), len: 4,
+	}
+	if got := *ring.sq.sqeAt(0); got != want || ind.ioUringSqe != want {
+		t.Fatalf("send: queued %+v, retained %+v, want %+v", got, ind.ioUringSqe, want)
+	}
+	want.opcode, want.userData, want.uflags = IORING_OP_RECV, recv.Raw(), MSG_WAITALL
+	if got := *ring.sq.sqeAt(1); got != want || ext.SQE != want {
+		t.Fatalf("receive: queued %+v, retained %+v, want %+v", got, ext.SQE, want)
 	}
 }
 

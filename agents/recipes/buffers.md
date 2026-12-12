@@ -33,6 +33,8 @@ On kernels supporting fixed-buffer SEND and RECV, `SendFixedFD` and `ReceiveFixe
 
 For example, `ring.SendFixedFD(ctx, fd, 1, uring.WithOffset(1), uring.WithN(4))` borrows `ring.RegisteredBuffer(1)[1:5]`. Setting the fixed-buffer bit via `WithIOPrio` alone cannot select slot 1. [Slot and range tests](../../optional_features_linux_test.go#L144)
 
+`SupportsOpcode` checks the opcode. The kernel can still reject the fixed-buffer flag in the matched CQE. Check the flags and range before interpreting `-EINVAL`. For an ordinary I/O fallback after terminal rejection, pass the same range to `SendFD` or `ReceiveFD`, applying the offset once. After a short stream transfer, advance by the reported byte count before deciding whether to submit the suffix.
+
 ## Zero-Copy
 
 For `ZCTracker`, record the submitted byte range on admission. Use `OnCompleted` to advance a stream by the bytes actually sent. A retry borrows its own suffix. Remove each send’s range at its `OnNotification`. If handing out independent slots within an array, use `buf[lo:hi:hi]` to limit each slot’s capacity and account for any wider aliases. [Send release](../boundary/resources.md#zero-copy-send-and-receive) · [Shared send buffers](../boundary/resources.md#shared-send-buffers)

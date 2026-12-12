@@ -10,6 +10,7 @@ Validate the operation's semantic domain and the destination field width before 
 |-------|--------------------------------|
 | Ring entries | `1..32768`, subject to the selected setup and package limits |
 | SEND, RECV, SEND_ZC length | Fits a nonnegative signed 32-bit kernel length; a particular wrapper may require positive length |
+| Scalar fixed-buffer SEND and RECV | Set `IORING_RECVSEND_FIXED_BUF` in `ioprio` and the registered slot in `buf_index`. Only `IORING_RECVSEND_POLL_FIRST` can accompany it. Leave `IOSQE_BUFFER_SELECT` clear. [Registered socket buffers](../recipes/buffers.md#registered-socket-buffers) |
 | Tracked SEND_ZC source | Keep `IORING_SEND_VECTORIZED` clear for a contiguous byte range. Use `SendZC` for a slice with `IORING_RECVSEND_FIXED_BUF` clear. `SendZCFixed` sets the fixed bit and supplies the selected registered slot, including slot zero. [Tracker](../../zc_tracker.go) |
 | READV/WRITEV and fixed variants | `1..1024` iovecs; message operations permit `0..1024` |
 | Read/write offset | Nonnegative signed 64-bit offset, or `-1` for current position where the API permits it |

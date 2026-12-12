@@ -49,11 +49,12 @@ type IncrementalReceiver struct {
 // first receive and use it for every receive that consumes the group.
 // Caller-side completion dispatch must serialize its CQEs in CQ order.
 //
-// Before calling NewIncrementalReceiver, register the same group with
-// [Uring.RegisterBufRingIncremental], add each corresponding bufBacking slice
-// with [BufferRing.Add] using the matching buffer ID, and publish them with
-// [BufferRing.Advance]. The receiver keeps bufBacking reachable but does not own
-// the BufferRing registration, which remains owned by Uring until Stop.
+// Register the group with [Uring.RegisterBufRingIncremental] or pass
+// IOU_PBUF_RING_INC to [Uring.RegisterBufRingWithFlags] or
+// [Uring.RegisterBufRingWithMinLeft]. Before the first receive, stage each
+// slice with its matching ID using [BufferRing.Add] and publish the batch with
+// [BufferRing.Advance]. The receiver keeps bufBacking reachable. The ring owns
+// the registration until [Uring.Stop].
 func NewIncrementalReceiver(ring *Uring, pool *ContextPools, groupID uint16, bufSize int, bufBacking []byte, entries int) *IncrementalReceiver {
 	r := &IncrementalReceiver{
 		ring:       ring,

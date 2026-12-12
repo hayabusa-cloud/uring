@@ -180,15 +180,27 @@ func TestFixedSocketFD(t *testing.T) {
 					ctx = ctx.WithOp(uring.IORING_OP_SEND)
 					err = ring.SendFixedFD(ctx, fd, index, opts...)
 				}
-				if err != nil {
-					t.Fatal(err)
+				completion := func(err error) uring.CQEView {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+					cqe := waitForCQEs(t, ring, 1)[0]
+					if cqe.Context() != ctx.WithFD(fd) || cqe.HasMore() || cqe.IsNotification() {
+						t.Fatalf("unexpected completion: %+v", cqe)
+					}
+					return cqe
 				}
-				cqe := waitForCQEs(t, ring, 1)[0]
-				if cqe.Context() != ctx.WithFD(fd) || cqe.HasMore() || cqe.IsNotification() {
-					t.Fatalf("unexpected completion: %+v", cqe)
-				}
-				if cqe.Res == -int32(zcall.EINVAL) {
-					t.Skip("kernel rejected fixed-buffer socket I/O")
+				cqe := completion(err)
+				rejected := cqe.Res == -int32(zcall.EINVAL)
+				if rejected {
+					// After the terminal rejection, exercise the same fd and range
+					// with ordinary address import before skipping the fixed case.
+					if receive {
+						cqe = completion(ring.ReceiveFD(ctx, fd, buf, opts...))
+					} else {
+						cqe = completion(ring.SendFD(ctx, fd, buf, opts...))
+					}
 				}
 				if cqe.Res != want || string(other) != "unused" {
 					t.Fatalf("result %d, other buffer %q", cqe.Res, other)
@@ -202,6 +214,9 @@ func TestFixedSocketFD(t *testing.T) {
 					if n, errno := readTestFD(fds[1], data[:]); n != 4 || errno != 0 || string(data[:]) != "abcd" {
 						t.Fatalf("peer read %q, n=%d errno=%d", data, n, errno)
 					}
+				}
+				if rejected {
+					t.Skip("kernel rejected fixed-buffer socket I/O, ordinary I/O passed")
 				}
 			})
 		}
@@ -233,7 +248,10 @@ func TestFixedSocketFDRefusal(t *testing.T) {
 		}
 	}
 	if err := ring.SendFixedFD(ctx, 0, 0); !iox.IsWouldBlock(err) {
-		t.Fatalf("full SQ: %v", err)
+		t.Fatalf("send on full SQ: %v", err)
+	}
+	if err := ring.ReceiveFixedFD(ctx, 0, 0); !iox.IsWouldBlock(err) {
+		t.Fatalf("receive on full SQ: %v", err)
 	}
 	waitForCQEs(t, ring, space)
 }

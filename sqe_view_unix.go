@@ -83,7 +83,7 @@ func (v SQEView) Flags() uint8 {
 	return v.sqe.flags
 }
 
-// IoPrio returns the I/O priority.
+// IoPrio returns the raw ioprio field, which holds socket flags for SEND and RECV.
 //
 //go:nosplit
 func (v SQEView) IoPrio() uint16 {
