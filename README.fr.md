@@ -320,6 +320,8 @@ pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
 
+Si le noyau le permet, remplacez l’appel d’enregistrement par `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)` pour retirer le tampon lorsqu’il reste moins de 64 octets. S’il reste exactement 64 octets, ils sont encore utilisables.
+
 `BufferRing.Add` prépare les entrées ; `BufferRing.Advance` les publie et transfère leur propriété au noyau. Gardez `backing` accessible. Traitez les CQE de ce récepteur une seule fois, en série et dans l'ordre de la CQ ; le récepteur conserve un décalage indépendant pour chaque identifiant de tampon.
 
 `IORING_CQE_F_BUF_MORE` indique que le noyau conserve le tampon sélectionné même après la fin de la requête. Ne le recyclez qu'après une CQE indiquant `IORING_CQE_F_BUFFER` sans `IORING_CQE_F_BUF_MORE` et la fin de tout accès emprunté. Un résultat nul ou négatif peut aussi rendre un tampon. `Uring.Stop` assure la destruction du buffer-ring.

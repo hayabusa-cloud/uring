@@ -1306,7 +1306,7 @@ func (ur *Uring) ZCRXFlushRQ(zcrxID uint32) error {
 // The returned BufferRing is initialized and empty; populate it with Add and
 // publish staged buffers with Advance.
 func (ur *Uring) RegisterBufRingMMAP(entries int, groupID uint16) (*BufferRing, error) {
-	return ur.registerBufferRing(entries, groupID, IOU_PBUF_RING_MMAP)
+	return ur.RegisterBufRingWithMinLeft(entries, groupID, IOU_PBUF_RING_MMAP, 0)
 }
 
 // RegisterBufRingIncremental registers a buffer ring in incremental consumption mode.
@@ -1316,7 +1316,7 @@ func (ur *Uring) RegisterBufRingMMAP(entries int, groupID uint16) (*BufferRing, 
 // The returned BufferRing is initialized and empty; populate it with Add and
 // publish staged buffers with Advance before submitting buffer-select I/O.
 func (ur *Uring) RegisterBufRingIncremental(entries int, groupID uint16) (*BufferRing, error) {
-	return ur.registerBufferRing(entries, groupID, IOU_PBUF_RING_INC)
+	return ur.RegisterBufRingWithMinLeft(entries, groupID, IOU_PBUF_RING_INC, 0)
 }
 
 // RegisterBufRingWithFlags registers a buffer ring with specified flags.
@@ -1325,11 +1325,15 @@ func (ur *Uring) RegisterBufRingIncremental(entries int, groupID uint16) (*Buffe
 // The returned BufferRing is initialized and empty; populate it with Add and
 // publish staged buffers with Advance.
 func (ur *Uring) RegisterBufRingWithFlags(entries int, groupID uint16, flags uint16) (*BufferRing, error) {
-	return ur.registerBufferRing(entries, groupID, flags)
+	return ur.RegisterBufRingWithMinLeft(entries, groupID, flags, 0)
 }
 
-func (ur *Uring) registerBufferRing(entries int, groupID uint16, flags uint16) (*BufferRing, error) {
-	r, backing, mmapSize, err := ur.registerBufRingWithFlags(entries, groupID, flags)
+// RegisterBufRingWithMinLeft works like [Uring.RegisterBufRingWithFlags].
+// A nonzero minLeft requires IOU_PBUF_RING_INC and kernel support. After a
+// partial receive, Linux retires the buffer if fewer than minLeft bytes remain.
+// Zero keeps the default behavior. Check [CQEView.HasBufferMore] before reuse.
+func (ur *Uring) RegisterBufRingWithMinLeft(entries int, groupID, flags uint16, minLeft uint32) (*BufferRing, error) {
+	r, backing, mmapSize, err := ur.registerBufRingWithFlags(entries, groupID, flags, minLeft)
 	if err != nil {
 		return nil, err
 	}

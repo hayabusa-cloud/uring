@@ -320,6 +320,8 @@ pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
 
+対応するカーネルでは、登録処理を `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)` に置き換えると、残りが 64 バイト未満になった時点でカーネルがそのバッファの使用を終えます。残りがちょうど 64 バイトなら引き続き受信できます。
+
 `BufferRing.Add` はエントリを準備し、`BufferRing.Advance` はそれらを公開して所有権をカーネルへ移します。`backing` を到達可能な状態に保ってください。この receiver の CQE は、CQ の順序で一度ずつ直列に処理します。receiver はバッファ ID ごとに独立したオフセットを保持します。
 
 `IORING_CQE_F_BUF_MORE` は、リクエスト完了後も選択されたバッファをカーネルが保持していることを示します。`IORING_CQE_F_BUFFER` があり、`IORING_CQE_F_BUF_MORE` がない CQE を受け取り、借用中のアクセスがすべて終了してからバッファを再公開してください。結果がゼロまたは負でもバッファが返却されることがあります。buffer-ring の破棄は `Uring.Stop` が担当します。

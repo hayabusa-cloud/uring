@@ -320,6 +320,8 @@ pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
 
+若内核支持，可将注册调用替换为 `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)`，让内核在剩余空间不足 64 字节时结束对该缓冲区的使用。恰好剩余 64 字节时仍可继续接收。
+
 `BufferRing.Add` 暂存条目；`BufferRing.Advance` 发布条目并将所有权转移给内核。保持 `backing` 可达。按 CQ 顺序串行处理此 receiver 的 CQE，每条仅处理一次；receiver 为每个缓冲区 ID 独立维护偏移量。
 
 `IORING_CQE_F_BUF_MORE` 表示内核在请求完成后仍保留所选缓冲区。只有 CQE 包含 `IORING_CQE_F_BUFFER`、不含 `IORING_CQE_F_BUF_MORE`，且所有借用访问均已结束时，才能重新发布该缓冲区。零或负的结果也可能归还缓冲区。buffer-ring 的销毁由 `Uring.Stop` 负责。

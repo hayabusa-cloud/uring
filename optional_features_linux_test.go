@@ -138,3 +138,65 @@ func TestImmediateTimeout(t *testing.T) {
 	}
 	requireTerminalResults(t, ring, map[uring.SQEContext]int32{recv: -int32(zcall.ECANCELED), link: -int32(zcall.ETIME)})
 }
+
+func TestRegisterBufRingWithMinLeft(t *testing.T) {
+	for _, flags := range []uint16{uring.IOU_PBUF_RING_INC, uring.IOU_PBUF_RING_INC | uring.IOU_PBUF_RING_MMAP} {
+		for _, minLeft := range []uint32{0, 2, 3} {
+			t.Run(fmt.Sprintf("flags=%d/minLeft=%d", flags, minLeft), func(t *testing.T) {
+				const gid = 100
+				ring := newTestRing(t)
+				if _, err := ring.RegisterBufRingWithMinLeft(1, gid, flags&^uring.IOU_PBUF_RING_INC, 1); !errors.Is(err, uring.ErrInvalidParam) {
+					t.Fatalf("threshold without incremental mode: %v", err)
+				}
+				buffers, err := ring.RegisterBufRingWithMinLeft(1, gid, flags, minLeft)
+				if minLeft != 0 && errors.Is(err, uring.ErrInvalidParam) {
+					if _, err := ring.RegisterBufRingWithFlags(1, gid, flags); err != nil {
+						t.Fatalf("reuse group after rejection: %v", err)
+					}
+					t.Skip("kernel rejected nonzero min_left")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				fds, err := newUnixSocketPairForTest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer closeTestFds(fds)
+				backing := make([]byte, 8)
+				receiver := uring.NewIncrementalReceiver(ring, uring.NewContextPools(1), gid, len(backing), backing, 1)
+				released := true
+				last := "gh"
+				if minLeft > 2 {
+					last = "ghijklmn" // Fill the newly published buffer from the start.
+				}
+				for i, payload := range []string{"abcdef", last} {
+					if released {
+						if err := buffers.Add(backing, 0, 0); err != nil {
+							t.Fatal(err)
+						}
+						if err := buffers.Advance(1); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if n, errno := writeTestFD(fds[1], []byte(payload)); n != len(payload) || errno != 0 {
+						t.Fatal(n, errno)
+					}
+					h := new(testIncHandler)
+					if err := receiver.Recv(fds[0], h); err != nil {
+						t.Fatal(err)
+					}
+					cqe := waitForCQEs(t, ring, 1)[0]
+					wantMore := i == 0 && minLeft <= 2
+					if !cqe.HasBuffer() || cqe.HasMore() || cqe.HasBufferMore() != wantMore {
+						t.Fatalf("payload %q: result %d flags %#x", payload, cqe.Res, cqe.Flags)
+					}
+					if !receiver.HandleCQE(cqe) || string(h.received) != payload || h.lastHasMore.Load() != wantMore {
+						t.Fatalf("got %q, want %q with bufferMore=%t", h.received, payload, wantMore)
+					}
+					released = !wantMore
+				}
+			})
+		}
+	}
+}

@@ -349,7 +349,7 @@
 //
 // Registration:
 //   - Files: [Uring.RegisterFiles], [Uring.RegisterFilesSparse], [Uring.RegisterFilesUpdate], [Uring.UnregisterFiles], [Uring.RegisteredFileCount]
-//   - Buffers: [Uring.RegisterBufRingMMAP], [Uring.RegisterBufRingIncremental], [Uring.RegisterBufRingWithFlags], [BufferRing.Add], [BufferRing.Advance], [Uring.RegisteredBuffer], [Uring.RegisteredBufferCount]
+//   - Buffers: [Uring.RegisterBufRingMMAP], [Uring.RegisterBufRingIncremental], [Uring.RegisterBufRingWithFlags], [Uring.RegisterBufRingWithMinLeft], [BufferRing.Add], [BufferRing.Advance], [Uring.RegisteredBuffer], [Uring.RegisteredBufferCount]
 //   - Buffer cloning: [Uring.CloneBuffers], [Uring.CloneBuffersFromRegistered]
 //   - Memory: [Uring.RegisterMemRegion]
 //   - NAPI: [Uring.RegisterNAPI], [Uring.UnregisterNAPI], [Uring.NAPIAddStaticID], [Uring.NAPIDelStaticID]

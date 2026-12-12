@@ -21,6 +21,8 @@ Before recycling a context, save the fields the consumer needs. A copied fd, slo
 
 ## Incremental Receive
 
+Use `RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, minLeft)` to retire a partially consumed buffer when its remaining capacity falls below `minLeft` bytes. Equality keeps the tail. Zero preserves the default. Check registration success and use `HasBufferMore()` to decide whether the buffer is still in use.
+
 1. Register the incremental group, add each backing slice with its matching ID and publish the entries. Create one `IncrementalReceiver` before the first receive on that group.
 2. Submit with `Recv`. Dispatch each consuming CQE once, serially in CQ order. Copy needed context fields before calling `HandleCQE`, which returns the context to its pool.
 3. Copy any `OnData` bytes needed after the callback. Account for returned buffers even on zero or failure, using `F_BUFFER` and `F_BUF_MORE`. The receiver tracks each ID's offset across interleaved CQEs. [Incremental buffer contract](../boundary/resources.md#incremental-receive) · [Receiver](../../incremental_linux.go)

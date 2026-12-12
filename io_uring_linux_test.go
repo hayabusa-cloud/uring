@@ -1177,6 +1177,13 @@ func TestImmediateTimeoutFields(t *testing.T) {
 	}
 }
 
+func TestOptionalBufferFields(t *testing.T) {
+	var reg ioUringBufReg
+	if unsafe.Sizeof(reg) != 40 || unsafe.Offsetof(reg.minLeft) != 16 {
+		t.Fatalf("buffer registration size=%d min_left offset=%d", unsafe.Sizeof(reg), unsafe.Offsetof(reg.minLeft))
+	}
+}
+
 func TestTimeoutCountDomain(t *testing.T) {
 	maxCount := uint64(^uint32(0))
 	valid := []int{0}

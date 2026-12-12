@@ -993,6 +993,11 @@ func (ur *Uring) RegisterBufRingWithFlags(entries int, groupID uint16, flags uin
 	return nil, ErrNotSupported
 }
 
+// RegisterBufRingWithMinLeft reports that buffer rings are unavailable on Darwin.
+func (ur *Uring) RegisterBufRingWithMinLeft(entries int, groupID, flags uint16, minLeft uint32) (*BufferRing, error) {
+	return nil, ErrNotSupported
+}
+
 // SupportsOpcode always returns false because Darwin has no Linux opcode probe.
 func (ur *Uring) SupportsOpcode(op uint8) bool { return false }
 
