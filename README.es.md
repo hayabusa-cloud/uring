@@ -148,7 +148,7 @@ Operaciones:
 |------|---------|
 | Socket | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`, más variantes `*Direct` |
 | Conexión | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| Socket I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| Socket I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | Archivo I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | Gestión arch. | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -187,6 +187,8 @@ return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
 ```
 
 Si la llamada devuelve `nil`, la solicitud está en la cola. Lea el número de bytes o el error en la CQE correspondiente. Un fallo del comando no cambia el resultado del sondeo inicial.
+
+Algunas opciones reutilizan opcodes existentes. Compruebe por separado la compatibilidad con los [búferes registrados para sockets](agents/recipes/buffers.md#registered-socket-buffers), los [argumentos inmediatos de los temporizadores](agents/recipes/lifecycle.md#timers-and-linked-deadlines) y [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive).
 
 ## Transporte de contexto
 
@@ -263,11 +265,11 @@ Al completarse la operación, `CQEView` decodifica el modo de contexto correspon
 
 ## Provisión de búferes
 
-`uring` ofrece tres rutas prácticas para búferes. Los búferes registrados quedan fijados durante el arranque del ring y se usan con I/O de archivo con búfer fijo. Los anillos de búferes provistos permiten que el kernel elija un búfer de recepción y devuelva su ID en el CQE. Las recepciones agrupadas siguen el orden de publicación, que puede diferir del orden numérico de los ID después del reciclaje. `Uring.BundleIterator` conserva ese orden. El constructor independiente `NewBundleIterator` requiere ID consecutivos módulo el tamaño del ring.
+`uring` ofrece tres rutas prácticas para búferes. `Start` registra búferes fijos para la E/S de archivos y, cuando el kernel lo admite, de sockets. Los anillos de búferes provistos permiten que el kernel elija un búfer de recepción y devuelva su ID en el CQE. Las recepciones agrupadas siguen el orden de publicación, que puede diferir del orden numérico de los ID después del reciclaje. `Uring.BundleIterator` conserva ese orden. El constructor independiente `NewBundleIterator` requiere ID consecutivos módulo el tamaño del ring.
 
 - búferes provistos de tamaño fijo mediante `ReadBufferSize` y `ReadBufferNum`
 - grupos de búferes de varios tamaños mediante `MultiSizeBuffer`
-- búferes fijos registrados mediante `LockedBufferMem`, `RegisteredBuffer`, `ReadFixed` y `WriteFixed`
+- búferes registrados mediante `LockedBufferMem` y `RegisteredBuffer` para `ReadFixed`, `WriteFixed`, `ReceiveFixedFD` y `SendFixedFD`
 
 En la mayoría de los sistemas, las funciones auxiliares de configuración ofrecen un punto de partida directo:
 

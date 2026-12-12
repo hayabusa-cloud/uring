@@ -770,6 +770,56 @@ func (ur *Uring) SendFD(sqeCtx SQEContext, fd iofd.FD, p []byte, options ...OpOp
 	return ur.send(ctx, ioprio, p, uint64(offset), n)
 }
 
+// SendFixedFD submits a scalar SEND from [Uring.RegisteredBuffer] at bufIndex.
+// It requires fixed-buffer SEND support (Linux 7.2+). [WithOffset] and [WithN]
+// select a range. Keep it unchanged until completion. To observe short sends,
+// enable NotifySucceed and leave IOSQE_CQE_SKIP_SUCCESS clear. A plain SEND
+// has no later zero-copy notification.
+func (ur *Uring) SendFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ur.submitFixedSocket(sqeCtx, fd, bufIndex, IORING_OP_SEND, options)
+}
+
+// ReceiveFixedFD submits a scalar RECV with MSG_WAITALL into the registered
+// range selected by bufIndex, [WithOffset] and [WithN]. It requires kernel support
+// for fixed-buffer RECV (Linux 7.2+). Leave the range untouched until completion.
+// Both fixed socket methods accept IORING_RECVSEND_POLL_FIRST via WithIOPrio.
+// IOSQE_FIXED_FILE selects a registered fd independently of bufIndex.
+func (ur *Uring) ReceiveFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ur.submitFixedSocket(sqeCtx, fd, bufIndex, IORING_OP_RECV, options)
+}
+
+func (ur *Uring) submitFixedSocket(ctx SQEContext, fd iofd.FD, bufIndex int, op uint8, options []OpOptionFunc) error {
+	buf := ur.RegisteredBuffer(bufIndex)
+	if buf == nil {
+		return ErrInvalidParam
+	}
+	flags, ioprio, offset, n := ur.socketPayloadOptions(buf, options)
+	if offset < 0 || offset > int64(len(buf)) || n < 0 || n > len(buf)-int(offset) {
+		return ErrInvalidParam
+	}
+	if (ctx.Flags()|flags)&IOSQE_BUFFER_SELECT != 0 || ioprio&^(IORING_RECVSEND_POLL_FIRST|IORING_RECVSEND_FIXED_BUF) != 0 {
+		return ErrInvalidParam
+	}
+	var msgFlags uint32
+	if op == IORING_OP_RECV {
+		flags |= ur.readLikeOpFlags
+		msgFlags = MSG_WAITALL
+	} else {
+		flags |= ur.writeLikeOpFlags
+	}
+	slot, err := ur.reserveSubmitSlot()
+	if err != nil {
+		return err
+	}
+	ctx = ctx.WithOp(op).WithFD(fd).OrFlags(flags)
+	addr := uint64(uintptr(unsafe.Pointer(unsafe.SliceData(buf)))) + uint64(offset)
+	slot.fill6(ctx, ioprio|IORING_RECVSEND_FIXED_BUF, 0, addr, n, msgFlags)
+	// The physical slot is independent of the caller's direct context tag.
+	slot.sqe.bufIndex = uint16(bufIndex)
+	ur.publishSubmitSlot(slot, ctx)
+	return nil
+}
+
 // Timeout submits a timer. The default one-shot timer reports zero after one
 // qualifying completion, or -ETIME on expiry. Use WithCount(0) to wait for time alone.
 // WithTimeoutFlags(IORING_TIMEOUT_IMMEDIATE_ARG) encodes d as nonnegative

@@ -148,7 +148,7 @@ Opérations :
 |---------|----------|
 | Socket | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`, plus variantes `*Direct` |
 | Connexion | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| Socket I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| Socket I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | Fichier I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | Gestion fich. | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -187,6 +187,8 @@ return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
 ```
 
 Un retour `nil` indique que la demande est en file d’attente. Lisez le nombre d’octets ou l’erreur dans la CQE correspondante. Un échec de la commande ne modifie pas le résultat du sondage initial.
+
+Certaines options réutilisent des opcodes existants. Vérifiez séparément la prise en charge des [tampons enregistrés pour les sockets](agents/recipes/buffers.md#registered-socket-buffers), des [arguments immédiats des temporisateurs](agents/recipes/lifecycle.md#timers-and-linked-deadlines) et de [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive).
 
 ## Transport du contexte
 
@@ -263,11 +265,11 @@ for i := range n {
 
 ## Fourniture de tampons
 
-`uring` propose trois chemins pratiques pour les tampons. Les tampons enregistrés sont épinglés au démarrage du ring et servent aux I/O fichier sur tampon fixe. Les anneaux de tampons fournis laissent le noyau choisir un tampon de réception et renvoyer son ID dans le CQE. Les réceptions groupées suivent l'ordre de publication, qui peut différer de l'ordre numérique des ID après recyclage. `Uring.BundleIterator` conserve cet ordre. Le constructeur autonome `NewBundleIterator` exige des ID consécutifs modulo la taille du ring.
+`uring` propose trois chemins pratiques pour les tampons. `Start` enregistre des tampons fixes pour les E/S sur fichier et, si le noyau le permet, sur socket. Les anneaux de tampons fournis laissent le noyau choisir un tampon de réception et renvoyer son ID dans le CQE. Les réceptions groupées suivent l'ordre de publication, qui peut différer de l'ordre numérique des ID après recyclage. `Uring.BundleIterator` conserve cet ordre. Le constructeur autonome `NewBundleIterator` exige des ID consécutifs modulo la taille du ring.
 
 - des tampons fournis de taille fixe via `ReadBufferSize` et `ReadBufferNum`
 - des groupes de tampons multi-tailles via `MultiSizeBuffer`
-- des tampons fixes enregistrés via `LockedBufferMem`, `RegisteredBuffer`, `ReadFixed` et `WriteFixed`
+- tampons enregistrés via `LockedBufferMem` et `RegisteredBuffer` pour `ReadFixed`, `WriteFixed`, `ReceiveFixedFD` et `SendFixedFD`
 
 Pour la plupart des systèmes, les fonctions auxiliaires de configuration constituent le point d'entrée le plus direct :
 

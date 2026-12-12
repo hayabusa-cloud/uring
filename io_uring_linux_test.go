@@ -1182,6 +1182,35 @@ func TestOptionalBufferFields(t *testing.T) {
 	if unsafe.Sizeof(reg) != 40 || unsafe.Offsetof(reg.minLeft) != 16 {
 		t.Fatalf("buffer registration size=%d min_left offset=%d", unsafe.Sizeof(reg), unsafe.Offsetof(reg.minLeft))
 	}
+	ring := newWrapperSyntheticSubmitRing(t, 1)
+	ring.bufs = [][]byte{make([]byte, 8), make([]byte, 8)}
+	ctx := PackDirect(0, 0, 42, 0)
+	for _, recv := range []bool{false, true} {
+		op, msg := uint8(IORING_OP_SEND), uint32(0)
+		if recv {
+			op, msg = IORING_OP_RECV, MSG_WAITALL
+		}
+		allocs := testing.AllocsPerRun(100, func() {
+			var err error
+			if recv {
+				err = ring.ReceiveFixedFD(ctx, 7, 1)
+			} else {
+				err = ring.SendFixedFD(ctx, 7, 1)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			atomic.StoreUint32(ring.sq.kHead, atomic.LoadUint32(ring.sq.kTail))
+		})
+		want := ioUringSqe{
+			opcode: op, fd: 7, ioprio: IORING_RECVSEND_FIXED_BUF, uflags: msg,
+			bufIndex: 1, addr: uint64(uintptr(unsafe.Pointer(&ring.bufs[1][0]))), len: 8,
+			userData: ctx.WithOp(op).WithFD(7).Raw(),
+		}
+		if got := *ring.sq.sqeAt(0); got != want || allocs != 0 {
+			t.Fatalf("got %+v with %v allocs, want %+v with zero allocs", got, allocs, want)
+		}
+	}
 }
 
 func TestTimeoutCountDomain(t *testing.T) {

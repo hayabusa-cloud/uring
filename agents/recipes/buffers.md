@@ -27,6 +27,12 @@ Use `RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, minLe
 2. Submit with `Recv`. Dispatch each consuming CQE once, serially in CQ order. Copy needed context fields before calling `HandleCQE`, which returns the context to its pool.
 3. Copy any `OnData` bytes needed after the callback. Account for returned buffers even on zero or failure, using `F_BUFFER` and `F_BUF_MORE`. The receiver tracks each ID's offset across interleaved CQEs. [Incremental buffer contract](../boundary/resources.md#incremental-receive) · [Receiver](../../incremental_linux.go)
 
+## Registered Socket Buffers
+
+On kernels supporting fixed-buffer SEND and RECV, `SendFixedFD` and `ReceiveFixedFD` use a slot from `RegisteredBuffer`. Select the range with `WithOffset` and `WithN`. The physical buffer index, registered file index and direct completion tag are independent. Keep the range live and untouched through completion. Enable `NotifySucceed` and leave skip-success clear to observe short sends. A scalar send has no later zero-copy notification.
+
+For example, `ring.SendFixedFD(ctx, fd, 1, uring.WithOffset(1), uring.WithN(4))` borrows `ring.RegisteredBuffer(1)[1:5]`. Setting the fixed-buffer bit via `WithIOPrio` alone cannot select slot 1. [Slot and range tests](../../optional_features_linux_test.go#L144)
+
 ## Zero-Copy
 
 For `ZCTracker`, record the submitted byte range on admission. Use `OnCompleted` to advance a stream by the bytes actually sent. A retry borrows its own suffix. Remove each send’s range at its `OnNotification`. If handing out independent slots within an array, use `buf[lo:hi:hi]` to limit each slot’s capacity and account for any wider aliases. [Send release](../boundary/resources.md#zero-copy-send-and-receive) · [Shared send buffers](../boundary/resources.md#shared-send-buffers)

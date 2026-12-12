@@ -148,7 +148,7 @@ Operations:
 |------|---------|
 | Socket | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`, plus `*Direct` variants |
 | Connection | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| Socket I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| Socket I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | File I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | File mgmt | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -187,6 +187,8 @@ return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
 ```
 
 A nil return means the request was queued. Read the byte count or error from the matching CQE. A command failure leaves the startup probe unchanged.
+
+Some options reuse an existing opcode. Check support for [registered socket buffers](agents/recipes/buffers.md#registered-socket-buffers), [inline timer arguments](agents/recipes/lifecycle.md#timers-and-linked-deadlines) and [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive) separately.
 
 ## Context transport
 
@@ -263,11 +265,11 @@ for i := range n {
 
 ## Buffer provisioning
 
-`uring` has three practical buffer paths. Registered buffers are pinned during ring setup and used by fixed-buffer file I/O. Provided buffer rings let the kernel choose a receive buffer and report the selected buffer ID in the CQE. Bundle receives consume buffers in publication order, which can differ from numeric ID order after recycling. `Uring.BundleIterator` preserves that order. The standalone `NewBundleIterator` requires consecutive IDs modulo the ring size.
+`uring` has three practical buffer paths. `Start` registers fixed buffers for file I/O and, on supporting kernels, socket I/O. Provided buffer rings let the kernel choose a receive buffer and report the selected buffer ID in the CQE. Bundle receives consume buffers in publication order, which can differ from numeric ID order after recycling. `Uring.BundleIterator` preserves that order. The standalone `NewBundleIterator` requires consecutive IDs modulo the ring size.
 
 - fixed-size provided buffers through `ReadBufferSize` and `ReadBufferNum`
 - multi-size buffer groups through `MultiSizeBuffer`
-- registered fixed buffers through `LockedBufferMem`, `RegisteredBuffer`, `ReadFixed`, and `WriteFixed`
+- registered buffers through `LockedBufferMem` and `RegisteredBuffer`, used by `ReadFixed`, `WriteFixed`, `ReceiveFixedFD` and `SendFixedFD`
 
 For most systems the configuration helpers are the easiest entry point:
 

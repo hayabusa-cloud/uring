@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"code.hybscloud.com/iofd"
+	"code.hybscloud.com/iox"
 	"code.hybscloud.com/uring"
 	"code.hybscloud.com/zcall"
 )
@@ -137,6 +139,103 @@ func TestImmediateTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireTerminalResults(t, ring, map[uring.SQEContext]int32{recv: -int32(zcall.ECANCELED), link: -int32(zcall.ETIME)})
+}
+
+func TestFixedSocketFD(t *testing.T) {
+	for _, receive := range []bool{false, true} {
+		for index := range 2 {
+			t.Run(fmt.Sprintf("recv=%t/buffer=%d", receive, index), func(t *testing.T) {
+				fds, err := newUnixSocketPairForTest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { closeTestFds(fds) })
+				ring := newTestRing(t, testTwoRegisteredBuffersOptions, func(o *uring.Options) { o.NotifySucceed = true })
+				fd := fds[0]
+				ctx := uring.PackDirect(0, 0, 42, 0)
+				if index == 1 {
+					if err := ring.RegisterFiles([]int32{int32(fd)}); err != nil {
+						t.Fatal(err)
+					}
+					fd = 0
+					ctx = ctx.OrFlags(uring.IOSQE_FIXED_FILE)
+				}
+				other := ring.RegisteredBuffer(1 - index)[:6]
+				copy(other, "unused")
+				buf := ring.RegisteredBuffer(index)[:6]
+				copy(buf, "[....]")
+				opts := []uring.OpOptionFunc{uring.WithOffset(1), uring.WithN(4), uring.WithIOPrio(uring.IORING_RECVSEND_POLL_FIRST)}
+				want := int32(4)
+				if receive {
+					if n, errno := writeTestFD(fds[1], []byte("abc")); n != 3 || errno != 0 {
+						t.Fatal(n, errno)
+					}
+					closeTestFD(fds[1])
+					fds[1] = iofd.InvalidFD
+					want = 3 // EOF after a short receive, even with MSG_WAITALL.
+					ctx = ctx.WithOp(uring.IORING_OP_RECV)
+					err = ring.ReceiveFixedFD(ctx, fd, index, opts...)
+				} else {
+					copy(buf[1:], "abcd")
+					ctx = ctx.WithOp(uring.IORING_OP_SEND)
+					err = ring.SendFixedFD(ctx, fd, index, opts...)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				cqe := waitForCQEs(t, ring, 1)[0]
+				if cqe.Context() != ctx.WithFD(fd) || cqe.HasMore() || cqe.IsNotification() {
+					t.Fatalf("unexpected completion: %+v", cqe)
+				}
+				if cqe.Res == -int32(zcall.EINVAL) {
+					t.Skip("kernel rejected fixed-buffer socket I/O")
+				}
+				if cqe.Res != want || string(other) != "unused" {
+					t.Fatalf("result %d, other buffer %q", cqe.Res, other)
+				}
+				if receive {
+					if string(buf) != "[abc.]" {
+						t.Fatalf("received %q", buf)
+					}
+				} else {
+					var data [4]byte
+					if n, errno := readTestFD(fds[1], data[:]); n != 4 || errno != 0 || string(data[:]) != "abcd" {
+						t.Fatalf("peer read %q, n=%d errno=%d", data, n, errno)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestFixedSocketFDRefusal(t *testing.T) {
+	ring := newTestRing(t)
+	ctx := uring.ForFD(0)
+	space := ring.SQAvailable()
+	for _, submit := range []func(uring.SQEContext, iofd.FD, int, ...uring.OpOptionFunc) error{ring.SendFixedFD, ring.ReceiveFixedFD} {
+		for _, err := range []error{
+			submit(ctx, 0, -1),
+			submit(ctx, 0, ring.RegisteredBufferCount()),
+			submit(ctx, 0, 0, uring.WithOffset(-1)),
+			submit(ctx, 0, 0, uring.WithOffset(1), uring.WithN(len(ring.RegisteredBuffer(0)))),
+			submit(ctx, 0, 0, uring.WithN(-1)),
+			submit(ctx.OrFlags(uring.IOSQE_BUFFER_SELECT), 0, 0),
+			submit(ctx, 0, 0, uring.WithIOPrio(uring.IORING_RECVSEND_BUNDLE)),
+		} {
+			if !errors.Is(err, uring.ErrInvalidParam) || ring.SQAvailable() != space {
+				t.Fatalf("bad range or mode: %v, space %d", err, ring.SQAvailable())
+			}
+		}
+	}
+	for range space {
+		if err := ring.Nop(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ring.SendFixedFD(ctx, 0, 0); !iox.IsWouldBlock(err) {
+		t.Fatalf("full SQ: %v", err)
+	}
+	waitForCQEs(t, ring, space)
 }
 
 func TestRegisterBufRingWithMinLeft(t *testing.T) {

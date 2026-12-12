@@ -148,7 +148,7 @@ if completionErr != nil {
 |----------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | ソケット     | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw` および `*Direct` 系 |
 | 接続       | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown`                                                                                                   |
-| ソケット I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy`                                                       |
+| ソケット I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy`                      |
 | マルチショット  | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot`             |
 | ファイル I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed`                                                                          |
 | ファイル管理   | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt`                                              |
@@ -187,6 +187,8 @@ return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
 ```
 
 戻り値が `nil` なら要求はキューに入りました。バイト数またはエラーは対応する CQE から読み取ります。コマンドが失敗しても起動時の probe 結果は変わりません。
+
+既存の opcode を使うオプションもあります。[ソケット I/O の登録バッファ](agents/recipes/buffers.md#registered-socket-buffers)、[タイムアウトの即値指定](agents/recipes/lifecycle.md#timers-and-linked-deadlines)、[`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive) への対応は個別に確認してください。
 
 ## コンテキスト伝達
 
@@ -263,11 +265,11 @@ for i := range n {
 
 ## バッファ供給
 
-`uring` には実用上 3 つのバッファ経路があります。登録バッファはリング開始時に固定され、固定バッファのファイル I/O で使います。提供バッファリングではカーネルが受信バッファを選び、選択されたバッファ ID を CQE に返します。バンドル受信は公開順にバッファを消費します。再利用後は ID の数値順と一致するとは限りません。`Uring.BundleIterator` は実際の順序を保持します。単独の `NewBundleIterator` には、リングサイズを法とする連続した ID 順の公開が必要です。
+`uring` には実用上 3 つのバッファ経路があります。`Start` で登録した固定バッファはファイル I/O に使えます。対応するカーネルではソケット I/O にも使えます。提供バッファリングではカーネルが受信バッファを選び、選択されたバッファ ID を CQE に返します。バンドル受信は公開順にバッファを消費します。再利用後は ID の数値順と一致するとは限りません。`Uring.BundleIterator` は実際の順序を保持します。単独の `NewBundleIterator` には、リングサイズを法とする連続した ID 順の公開が必要です。
 
 - `ReadBufferSize`・`ReadBufferNum` による固定サイズの提供バッファ
 - `MultiSizeBuffer` によるマルチサイズバッファグループ
-- `LockedBufferMem`・`RegisteredBuffer`・`ReadFixed`・`WriteFixed` による登録固定バッファ
+- `LockedBufferMem` と `RegisteredBuffer` による登録バッファ。`ReadFixed`、`WriteFixed`、`ReceiveFixedFD`、`SendFixedFD` で使用します。
 
 多くのシステムでは、設定ヘルパーから始めるのが手っ取り早い入り口です。
 

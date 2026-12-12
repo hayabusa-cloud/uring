@@ -644,6 +644,16 @@ func (ur *Uring) SendFD(sqeCtx SQEContext, fd iofd.FD, p []byte, options ...OpOp
 	return ur.send(ctx, ioprio, p, uint64(offset), n)
 }
 
+// SendFixedFD reports that registered socket sends are unavailable on Darwin.
+func (ur *Uring) SendFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ErrNotSupported
+}
+
+// ReceiveFixedFD reports that registered socket receives are unavailable on Darwin.
+func (ur *Uring) ReceiveFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ErrNotSupported
+}
+
 // Timeout submits a timer. The Darwin simulator completes an admitted request with -ENOSYS.
 func (ur *Uring) Timeout(sqeCtx SQEContext, d time.Duration, options ...OpOptionFunc) error {
 	flags, cnt, timeoutFlags := ur.timeoutOptions(options)

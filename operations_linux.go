@@ -538,7 +538,7 @@ func (ur *ioUring) sendFixed(sqeCtx SQEContext, bufIndex int, offset uint64, n i
 	}
 	addr := uint64(uintptr(unsafe.Pointer(unsafe.SliceData(buf)))) + offset
 	ctx := sqeCtx.WithOp(IORING_OP_SEND).WithBufGroup(uint16(bufIndex))
-	// Ordinary SEND imports the address; FIXED_BUF is only valid for SEND_ZC.
+	// Multicast uses ordinary address import on the Linux 6.18 baseline.
 	return ur.submitPacked6(ctx, 0, 0, addr, n, msgFlags)
 }
 

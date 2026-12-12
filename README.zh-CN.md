@@ -148,7 +148,7 @@ if completionErr != nil {
 |------|------|
 | 套接字 | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`，以及 `*Direct` 变体 |
 | 连接 | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| 套接字 I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| 套接字 I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | 文件 I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | 文件管理 | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -187,6 +187,8 @@ return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
 ```
 
 返回 `nil` 表示请求已入队。请从匹配的 CQE 读取字节数或错误。命令失败不会改变启动时的探测结果。
+
+有些选项复用现有的 opcode。请分别确认内核是否支持[套接字注册缓冲区](agents/recipes/buffers.md#registered-socket-buffers)、[以立即数指定超时时间](agents/recipes/lifecycle.md#timers-and-linked-deadlines)和 [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive)。
 
 ## 上下文传递
 
@@ -263,11 +265,11 @@ for i := range n {
 
 ## 缓冲区供给
 
-`uring` 提供三类常用缓冲区路径：注册缓冲区在 ring 启动时固定并用于固定缓冲区文件 I/O；提供缓冲区环让内核选择接收缓冲区，并在 CQE 中返回缓冲区 ID；捆绑接收按发布顺序消耗缓冲区，回收后该顺序可能不同于 ID 的数值顺序。`Uring.BundleIterator` 保留实际顺序；独立的 `NewBundleIterator` 要求按环大小取模后连续的 ID 顺序发布。
+`uring` 提供三类常用缓冲区路径：`Start` 注册的固定缓冲区可用于文件 I/O，在支持的内核上也可用于套接字 I/O；提供缓冲区环让内核选择接收缓冲区，并在 CQE 中返回缓冲区 ID；捆绑接收按发布顺序消耗缓冲区，回收后该顺序可能不同于 ID 的数值顺序。`Uring.BundleIterator` 保留实际顺序；独立的 `NewBundleIterator` 要求按环大小取模后连续的 ID 顺序发布。
 
 - 通过 `ReadBufferSize` 与 `ReadBufferNum` 配置固定尺寸的提供缓冲区
 - 通过 `MultiSizeBuffer` 启用多尺寸缓冲区组
-- 通过 `LockedBufferMem`、`RegisteredBuffer`、`ReadFixed` 与 `WriteFixed` 使用注册固定缓冲区
+- 通过 `LockedBufferMem` 和 `RegisteredBuffer` 使用注册缓冲区，供 `ReadFixed`、`WriteFixed`、`ReceiveFixedFD` 和 `SendFixedFD` 使用
 
 多数场景下，直接使用配置辅助函数即可：
 
