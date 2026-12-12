@@ -226,15 +226,16 @@
 //
 // # Buffer Groups
 //
-// Buffer groups enable kernel-side buffer selection for receive operations.
-// The kernel selects a published buffer while processing the receive and
-// reports its ID in the CQE. Selection can precede completion; userspace does
-// not select or assign buffers per receive. The package exposes
-// three practical buffer-management paths: registered fixed buffers for
-// fixed-buffer file I/O, provided buffers selected by the kernel, and bundle
-// receives over buffers in publication order. IDs need not remain numerically
-// consecutive after recycling; Uring.BundleIterator retains the actual order.
-// NewBundleIterator requires a caller-maintained consecutive-ID layout.
+// For fixed-buffer file I/O, the caller selects a [Uring.RegisteredBuffer]
+// by index. On supporting kernels, [Uring.SendFixedFD] and [Uring.ReceiveFixedFD]
+// use the same slots for socket I/O. The buffer index is independent of the
+// file descriptor or fixed-file index.
+//
+// For provided buffers, the kernel selects a published buffer from the group
+// and reports its ID in the CQE. Selection can precede completion. Bundle
+// receives consume buffers in publication order. [Uring.BundleIterator] retains
+// that order even after out-of-order recycling. [NewBundleIterator] requires
+// consecutive IDs modulo the ring size.
 //
 // [IncrementalReceiver] tracks a separate offset for each buffer ID in an
 // IOU_PBUF_RING_INC group. Dispatch its CQEs once, serially in CQ order.
