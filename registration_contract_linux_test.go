@@ -109,7 +109,7 @@ func TestRegisterFilesUpdateFailedReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := ring.RegisteredBuffer(0)[:1]
-	checkSlot := func(slot int32, wantResult int32, wantByte byte) {
+	checkSlot := func(slot int32, wantByte byte, mayBeEmpty bool) {
 		t.Helper()
 		dst[0] = 0
 		ctx := uring.PackDirect(uring.IORING_OP_READ, uring.IOSQE_FIXED_FILE, 0, slot)
@@ -117,9 +117,11 @@ func TestRegisterFilesUpdateFailedReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 		cqe := waitForCQEs(t, ring, 1)[0]
-		if cqe.Context() != ctx || cqe.Res != wantResult || dst[0] != wantByte {
-			t.Fatalf("slot %d: context=%#x result=%d byte=%q, want %#x, %d, %q",
-				slot, cqe.Context().Raw(), cqe.Res, dst[0], ctx.Raw(), wantResult, wantByte)
+		// Linux may clear the failed slot before acquiring the replacement.
+		empty := cqe.Res == -int32(zcall.EBADF) && dst[0] == 0
+		if cqe.Context() != ctx || !(cqe.Res == 1 && dst[0] == wantByte || mayBeEmpty && empty) {
+			t.Fatalf("slot %d: context=%#x result=%d byte=%q, want %#x, %q (may be empty: %t)",
+				slot, cqe.Context().Raw(), cqe.Res, dst[0], ctx.Raw(), wantByte, mayBeEmpty)
 		}
 	}
 
@@ -127,14 +129,14 @@ func TestRegisterFilesUpdateFailedReplacement(t *testing.T) {
 	if n, err := ring.RegisterFilesUpdate(0, []int32{b, badFD, b}); n != 1 || err != nil {
 		t.Fatalf("partial update = (%d, %v), want (1, nil)", n, err)
 	}
-	checkSlot(0, 1, 'B')
-	checkSlot(1, -int32(zcall.EBADF), 0)
-	checkSlot(2, 1, 'A')
+	checkSlot(0, 'B', false)
+	checkSlot(1, 'A', true)
+	checkSlot(2, 'A', false)
 
 	if n, err := ring.RegisterFilesUpdate(2, []int32{badFD}); n != 0 || !errors.Is(err, zcall.Errno(zcall.EBADF)) {
 		t.Fatalf("first replacement = (%d, %v), want (0, EBADF)", n, err)
 	}
-	checkSlot(2, -int32(zcall.EBADF), 0)
+	checkSlot(2, 'A', true)
 	if got := ring.RegisteredFileCount(); got != 3 {
 		t.Fatalf("RegisteredFileCount = %d, want 3", got)
 	}

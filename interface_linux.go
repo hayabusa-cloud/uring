@@ -1355,8 +1355,8 @@ func (ur *Uring) RegisterFilesSparse(count uint32) error {
 // within the registered file table.
 // The call is synchronous. fds may be reused after it returns.
 // Linux can return a positive prefix count with a nil error. Full completion
-// requires updated == len(fds). If Linux clears a slot and encounters EBADF or
-// ENOMEM acquiring the replacement, that slot stays empty even when updated is zero.
+// requires updated == len(fds). A failed replacement can leave the previous
+// file or an empty slot. Set or clear that slot explicitly before relying on it.
 // Values below -1, including IORING_REGISTER_FILES_SKIP, yield ErrInvalidParam.
 //
 // For an asynchronous update, use [Uring.FilesUpdate] and retain fds through
