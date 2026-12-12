@@ -100,6 +100,7 @@ const (
 	IORING_LINK_TIMEOUT_UPDATE               // 0x10, update linked timeout
 	IORING_TIMEOUT_ETIME_SUCCESS             // 0x20, keep soft links on timeout expiry
 	IORING_TIMEOUT_MULTISHOT                 // 0x40, repeat on expiry
+	IORING_TIMEOUT_IMMEDIATE_ARG             // 0x80, inline nanoseconds
 
 	IORING_TIMEOUT_CLOCK_MASK  = IORING_TIMEOUT_BOOTTIME | IORING_TIMEOUT_REALTIME
 	IORING_TIMEOUT_UPDATE_MASK = IORING_TIMEOUT_UPDATE | IORING_LINK_TIMEOUT_UPDATE

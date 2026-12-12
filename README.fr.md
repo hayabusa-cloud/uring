@@ -127,6 +127,7 @@ if completionErr != nil {
 | Type                  | Rôle                                                                                                         |
 |-----------------------|--------------------------------------------------------------------------------------------------------------|
 | `Uring`               | Initialisation du ring, soumission, récupération des complétions, et méthodes d'opération                    |
+| `Features` | Largeur des SQE et capacité des files du ring. Utilisez `Uring.SupportsOpcode` pour vérifier la prise en charge d’un opcode. |
 | `Options`             | Entrées du ring, budget de tampons enregistrés, échelle des groupes de tampons et visibilité des complétions |
 | `SQEContext` | Contexte de soumission encodé dans `user_data` |
 | `CQEView`             | Descripteur de complétion copié avec accesseurs décodés et cibles empruntées selon le mode                    |
@@ -147,7 +148,7 @@ Opérations :
 |---------|----------|
 | Socket | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`, plus variantes `*Direct` |
 | Connexion | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| Socket I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| Socket I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | Fichier I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | Gestion fich. | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -169,6 +170,25 @@ Opérations :
 `PollAddLevel` et `PollAddMultishotLevel` renvoient toujours `ErrNotSupported` ; io_uring sous Linux n'admet pas l'indicateur de niveau pour `IORING_OP_POLL_ADD`.
 
 `Uring.Close` soumet un `IORING_OP_CLOSE` pour un descripteur de fichier cible. Il ne s'agit pas d'une méthode de destruction du ring.
+
+### Choisir une commande après le démarrage
+
+Après `Start`, `ring.SupportsOpcode(op)` consulte le résultat du sondage initial. `QueryOpcodes` renvoie des décomptes et des masques de flags. Les deux commandes ci-dessous permettent de connaître le nombre d’octets à lire sur la socket TCP `fd`. Pour utiliser le format étendu, vérifiez la largeur de l’entrée et la prise en charge de l’opcode avant la soumission.
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+Un retour `nil` indique que la demande est en file d’attente. Lisez le nombre d’octets ou l’erreur dans la CQE correspondante. Un échec de la commande ne modifie pas le résultat du sondage initial.
+
+Certaines options réutilisent des opcodes existants. Vérifiez séparément la prise en charge des [tampons enregistrés pour les sockets](agents/recipes/buffers.md#registered-socket-buffers), des [arguments immédiats des temporisateurs](agents/recipes/lifecycle.md#timers-and-linked-deadlines) et de [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive).
 
 ## Transport du contexte
 
@@ -245,11 +265,11 @@ for i := range n {
 
 ## Fourniture de tampons
 
-`uring` propose trois chemins pratiques pour les tampons. Les tampons enregistrés sont épinglés au démarrage du ring et servent aux I/O fichier sur tampon fixe. Les anneaux de tampons fournis laissent le noyau choisir un tampon de réception et renvoyer son ID dans le CQE. Les réceptions groupées suivent l'ordre de publication, qui peut différer de l'ordre numérique des ID après recyclage. `Uring.BundleIterator` conserve cet ordre. Le constructeur autonome `NewBundleIterator` exige des ID consécutifs modulo la taille du ring.
+`uring` propose trois chemins pratiques pour les tampons. `Start` enregistre des tampons fixes pour les E/S sur fichier et, si le noyau le permet, sur socket. Les anneaux de tampons fournis laissent le noyau choisir un tampon de réception et renvoyer son ID dans le CQE. Les réceptions groupées suivent l'ordre de publication, qui peut différer de l'ordre numérique des ID après recyclage. `Uring.BundleIterator` conserve cet ordre. Le constructeur autonome `NewBundleIterator` exige des ID consécutifs modulo la taille du ring.
 
 - des tampons fournis de taille fixe via `ReadBufferSize` et `ReadBufferNum`
 - des groupes de tampons multi-tailles via `MultiSizeBuffer`
-- des tampons fixes enregistrés via `LockedBufferMem`, `RegisteredBuffer`, `ReadFixed` et `WriteFixed`
+- tampons enregistrés via `LockedBufferMem` et `RegisteredBuffer` pour `ReadFixed`, `WriteFixed`, `ReceiveFixedFD` et `SendFixedFD`
 
 Pour la plupart des systèmes, les fonctions auxiliaires de configuration constituent le point d'entrée le plus direct :
 
@@ -301,6 +321,8 @@ if err := bufRing.Advance(entries); err != nil {
 pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
+
+Si le noyau le permet, remplacez l’appel d’enregistrement par `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)` pour retirer le tampon lorsqu’il reste moins de 64 octets. S’il reste exactement 64 octets, ils sont encore utilisables.
 
 `BufferRing.Add` prépare les entrées ; `BufferRing.Advance` les publie et transfère leur propriété au noyau. Gardez `backing` accessible. Traitez les CQE de ce récepteur une seule fois, en série et dans l'ordre de la CQ ; le récepteur conserve un décalage indépendant pour chaque identifiant de tampon.
 
@@ -501,6 +523,8 @@ On maintient les racines de pointeurs Go actives accessibles en dehors de `UserD
 ### Composition de délais
 
 Pour attendre uniquement l’expiration d’un temporisateur indépendant, utilisez `ring.Timeout(ctx, d, uring.WithCount(0))`. Par défaut, le compteur vaut un. L’achèvement d’une autre opération peut donc terminer le temporisateur avec un résultat nul avant l’échéance. À l’expiration, le résultat vaut `-ETIME`. [Temporisateurs et échéances liées](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
+
+Si le noyau accepte la durée en nanosecondes directement dans la SQE, utilisez `ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))`. Seul le codage de la durée change. Le résultat à l’expiration reste identique.
 
 `LinkTimeout` fixe une échéance pour la SQE précédente marquée `IOSQE_IO_LINK`. Sur un ring démarré et géré par un seul propriétaire, vérifiez la capacité puis soumettez les deux SQE à la suite, avant toute autre soumission ou tout appel à `Wait`. Le nombre renvoyé ci-dessous indique combien de requêtes restent à traiter en complétion. Utilisez un tampon de réception non vide et gardez son adresse stable jusqu’à la CQE de réception. Attribuez un `pairID` distinct à chaque paire en cours. Réutilisez-le après avoir traité les deux CQE et les réponses aux opérations de contrôle qui désignent cette paire.
 

@@ -14,6 +14,7 @@ Read the [core contracts](core.md). Identify the request, caller decision and re
 | Task | Start here |
 |------|------------|
 | Drive a ring directly | [One-shot I/O](recipes/oneshot.md), [file write/read example](../examples/file_io_test.go#L30) |
+| Choose a command after startup | [Layout, opcode and target](boundary/encoding.md#setup-and-capabilities), [TCP example](../README.md#choosing-a-command-after-startup) |
 | Decide what to retry after would-block | [Submission or CQE](recipes/oneshot.md#admission), [local or backend refusal in takt](runtime/takt.md#drive-a-deferred-request), [blocked endpoint action](runtime/sess.md#outputs-and-ownership) |
 | Resize a live ring | [Resize requirements, effective sizes and failure](boundary/encoding.md#resize-a-live-ring) |
 | Add or repair an operation adapter | [SQE encoding](boundary/encoding.md), [submission](boundary/sqe-cqe.md#submission) |

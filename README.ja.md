@@ -127,6 +127,7 @@ if completionErr != nil {
 | 型                     | 役割                                              |
 |-----------------------|-------------------------------------------------|
 | `Uring`               | リングの初期化・発行・完了回収と操作メソッド                          |
+| `Features` | マッピングされた SQE の幅とキューの容量。カーネルの opcode 対応状況は `Uring.SupportsOpcode` で確認します。 |
 | `Options`             | リングエントリ数、登録バッファ予算、buffer group スケール、完了の可視性      |
 | `SQEContext`          | `user_data` に格納する投入時のコンテキスト |
 | `CQEView`             | デコード済みアクセサを持つコピー済み完了記述子。モード依存の参照先は借用       |
@@ -147,7 +148,7 @@ if completionErr != nil {
 |----------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | ソケット     | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw` および `*Direct` 系 |
 | 接続       | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown`                                                                                                   |
-| ソケット I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy`                                                       |
+| ソケット I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy`                      |
 | マルチショット  | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot`             |
 | ファイル I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed`                                                                          |
 | ファイル管理   | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt`                                              |
@@ -169,6 +170,25 @@ if completionErr != nil {
 `PollAddLevel` と `PollAddMultishotLevel` は常に `ErrNotSupported` を返します。Linux io_uring は `IORING_OP_POLL_ADD` でレベルフラグを受け付けません。
 
 `Uring.Close` は指定したファイルディスクリプタに `IORING_OP_CLOSE` を発行します。リング自体の破棄ではありません。
+
+### 起動後のコマンド選択
+
+`Start` 後は `ring.SupportsOpcode(op)` で起動時の probe 結果を参照できます。`QueryOpcodes` は opcode 数とフラグマスクを返します。下のどちらのコマンドでも、TCP ソケット `fd` の未読バイト数を取得できます。拡張形式を使う場合は、発行前にスロット幅と opcode の対応状況を確認します。
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+戻り値が `nil` なら要求はキューに入りました。バイト数またはエラーは対応する CQE から読み取ります。コマンドが失敗しても起動時の probe 結果は変わりません。
+
+既存の opcode を使うオプションもあります。[ソケット I/O の登録バッファ](agents/recipes/buffers.md#registered-socket-buffers)、[タイムアウトの即値指定](agents/recipes/lifecycle.md#timers-and-linked-deadlines)、[`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive) への対応は個別に確認してください。
 
 ## コンテキスト伝達
 
@@ -245,11 +265,11 @@ for i := range n {
 
 ## バッファ供給
 
-`uring` には実用上 3 つのバッファ経路があります。登録バッファはリング開始時に固定され、固定バッファのファイル I/O で使います。提供バッファリングではカーネルが受信バッファを選び、選択されたバッファ ID を CQE に返します。バンドル受信は公開順にバッファを消費します。再利用後は ID の数値順と一致するとは限りません。`Uring.BundleIterator` は実際の順序を保持します。単独の `NewBundleIterator` には、リングサイズを法とする連続した ID 順の公開が必要です。
+`uring` には実用上 3 つのバッファ経路があります。`Start` で登録した固定バッファはファイル I/O に使えます。対応するカーネルではソケット I/O にも使えます。提供バッファリングではカーネルが受信バッファを選び、選択されたバッファ ID を CQE に返します。バンドル受信は公開順にバッファを消費します。再利用後は ID の数値順と一致するとは限りません。`Uring.BundleIterator` は実際の順序を保持します。単独の `NewBundleIterator` には、リングサイズを法とする連続した ID 順の公開が必要です。
 
 - `ReadBufferSize`・`ReadBufferNum` による固定サイズの提供バッファ
 - `MultiSizeBuffer` によるマルチサイズバッファグループ
-- `LockedBufferMem`・`RegisteredBuffer`・`ReadFixed`・`WriteFixed` による登録固定バッファ
+- `LockedBufferMem` と `RegisteredBuffer` による登録バッファ。`ReadFixed`、`WriteFixed`、`ReceiveFixedFD`、`SendFixedFD` で使用します。
 
 多くのシステムでは、設定ヘルパーから始めるのが手っ取り早い入り口です。
 
@@ -301,6 +321,8 @@ if err := bufRing.Advance(entries); err != nil {
 pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
+
+対応するカーネルでは、登録処理を `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)` に置き換えると、残りが 64 バイト未満になった時点でカーネルがそのバッファの使用を終えます。残りがちょうど 64 バイトなら引き続き受信できます。
 
 `BufferRing.Add` はエントリを準備し、`BufferRing.Advance` はそれらを公開して所有権をカーネルへ移します。`backing` を到達可能な状態に保ってください。この receiver の CQE は、CQ の順序で一度ずつ直列に処理します。receiver はバッファ ID ごとに独立したオフセットを保持します。
 
@@ -501,6 +523,8 @@ ring.PutExtSQE(ext)
 ### デッドライン合成
 
 独立したタイマーで時間の経過だけを待つには、`ring.Timeout(ctx, d, uring.WithCount(0))` を使います。既定のカウントは 1 なので、別のリクエストが完了すると、満了を待たずに結果 0 でタイマーが完了することがあります。満了時の結果は `-ETIME` です。 [タイマーとリンクされた期限](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
+
+ナノ秒の即値指定に対応するカーネルでは、`ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))` を使えます。時間の符号化が変わり、満了時の結果は同じです。
 
 `LinkTimeout` は、直前の `IOSQE_IO_LINK` 付き SQE に期限を設定します。起動済みのリングを単一の所有者が操作し、空き数の確認から 2 つの SQE の投入までの間に、他の投入や `Wait` を挟まないようにします。次の例の戻り値は、完了を回収する必要のある要求の数です。空でない受信バッファを渡し、受信 CQE を回収するまでそのアドレスを固定してください。処理中のペアごとに異なる `pairID` を割り当てます。そのペアの両方の CQE と、ペアを参照する制御要求の CQE をすべて処理した後で ID を再利用できます。
 

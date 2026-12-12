@@ -240,9 +240,7 @@ func (ur *Uring) Start() (err error) {
 		}
 	}()
 
-	// Register probes eagerly for post-baseline capability branches. Current
-	// Linux 6.18+ startup does not derive public feature state from probe
-	// results.
+	// Cache kernel opcode support once. New has already selected the ring layout.
 	probe := ioUringProbe{}
 	err = ur.registerProbe(&probe)
 	if err != nil {
@@ -772,12 +770,70 @@ func (ur *Uring) SendFD(sqeCtx SQEContext, fd iofd.FD, p []byte, options ...OpOp
 	return ur.send(ctx, ioprio, p, uint64(offset), n)
 }
 
+// SendFixedFD submits a scalar SEND from [Uring.RegisteredBuffer] at bufIndex.
+// It requires fixed-buffer SEND support (Linux 7.2+). [WithOffset] and [WithN]
+// select a range. Keep it unchanged until completion. To observe short sends,
+// enable NotifySucceed and leave IOSQE_CQE_SKIP_SUCCESS clear. A plain SEND
+// has no later zero-copy notification.
+func (ur *Uring) SendFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ur.submitFixedSocket(sqeCtx, fd, bufIndex, IORING_OP_SEND, options)
+}
+
+// ReceiveFixedFD submits a scalar RECV with MSG_WAITALL into the registered
+// range selected by bufIndex, [WithOffset] and [WithN]. It requires kernel support
+// for fixed-buffer RECV (Linux 7.2+). Leave the range untouched until completion.
+// Both fixed socket methods accept IORING_RECVSEND_POLL_FIRST via WithIOPrio.
+// IOSQE_FIXED_FILE selects a registered fd independently of bufIndex.
+func (ur *Uring) ReceiveFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ur.submitFixedSocket(sqeCtx, fd, bufIndex, IORING_OP_RECV, options)
+}
+
+func (ur *Uring) submitFixedSocket(ctx SQEContext, fd iofd.FD, bufIndex int, op uint8, options []OpOptionFunc) error {
+	buf := ur.RegisteredBuffer(bufIndex)
+	if buf == nil {
+		return ErrInvalidParam
+	}
+	flags, ioprio, offset, n := ur.socketPayloadOptions(buf, options)
+	if offset < 0 || offset > int64(len(buf)) || n < 0 || n > len(buf)-int(offset) {
+		return ErrInvalidParam
+	}
+	if (ctx.Flags()|flags)&IOSQE_BUFFER_SELECT != 0 || ioprio&^(IORING_RECVSEND_POLL_FIRST|IORING_RECVSEND_FIXED_BUF) != 0 {
+		return ErrInvalidParam
+	}
+	var msgFlags uint32
+	if op == IORING_OP_RECV {
+		flags |= ur.readLikeOpFlags
+		msgFlags = MSG_WAITALL
+	} else {
+		flags |= ur.writeLikeOpFlags
+	}
+	slot, err := ur.reserveSubmitSlot()
+	if err != nil {
+		return err
+	}
+	ctx = ctx.WithOp(op).WithFD(fd).OrFlags(flags)
+	addr := uint64(uintptr(unsafe.Pointer(unsafe.SliceData(buf)))) + uint64(offset)
+	slot.fill6(ctx, ioprio|IORING_RECVSEND_FIXED_BUF, 0, addr, n, msgFlags)
+	// The physical slot is independent of the caller's direct context tag.
+	slot.sqe.bufIndex = uint16(bufIndex)
+	ur.publishSubmitSlot(slot, ctx)
+	return nil
+}
+
 // Timeout submits a timer. The default one-shot timer reports zero after one
 // qualifying completion, or -ETIME on expiry. Use WithCount(0) to wait for time alone.
+// WithTimeoutFlags(IORING_TIMEOUT_IMMEDIATE_ARG) encodes d as nonnegative
+// nanoseconds on kernels supporting immediate arguments (Linux 7.1+).
 func (ur *Uring) Timeout(sqeCtx SQEContext, d time.Duration, options ...OpOptionFunc) error {
 	flags, cnt, timeoutFlags := ur.timeoutOptions(options)
 	ctx := sqeCtx.OrFlags(flags)
 	nano := d.Nanoseconds()
+	if timeoutFlags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 {
+		if nano < 0 || !validTimeoutCount(cnt) {
+			return ErrInvalidParam
+		}
+		return ur.submitPacked6(ctx.WithOp(IORING_OP_TIMEOUT), 0, uint64(cnt), uint64(nano), 1, timeoutFlags)
+	}
 	return ur.timeout(ctx, cnt, &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}, int(timeoutFlags))
 }
 
@@ -1033,6 +1089,7 @@ func (ur *Uring) TimeoutRemove(sqeCtx SQEContext, userData uint64, options ...Op
 
 // TimeoutUpdate modifies an existing timeout request in-place.
 // This atomically updates the timeout's expiration without removing and re-adding.
+// The immediate argument option follows [Uring.Timeout] and applies to d only.
 //
 // Parameters:
 //   - sqeCtx: Context for this update operation
@@ -1043,12 +1100,18 @@ func (ur *Uring) TimeoutUpdate(sqeCtx SQEContext, userData uint64, d time.Durati
 	flags, timeoutFlags := ur.timeoutUpdateOptions(options)
 	ctx := sqeCtx.OrFlags(flags)
 	nano := d.Nanoseconds()
-	ts := &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}
-	uflags := int(timeoutFlags)
 	if absolute {
-		uflags |= IORING_TIMEOUT_ABS
+		timeoutFlags |= IORING_TIMEOUT_ABS
 	}
-	return ur.timeoutUpdate(ctx, userData, ts, uflags)
+	if timeoutFlags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 {
+		if nano < 0 {
+			return ErrInvalidParam
+		}
+		// TIMEOUT_REMOVE updates keep the target in addr and the new time in addr2.
+		return ur.submitPacked6(ctx.WithOp(IORING_OP_TIMEOUT_REMOVE), 0, uint64(nano), userData, 0, timeoutFlags|IORING_TIMEOUT_UPDATE)
+	}
+	ts := &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}
+	return ur.timeoutUpdate(ctx, userData, ts, int(timeoutFlags))
 }
 
 // AsyncCancel cancels a pending async operation matched by the user_data value
@@ -1127,10 +1190,17 @@ func (ur *Uring) SyncFileRange(sqeCtx SQEContext, offset int64, length int, sync
 // LinkTimeout submits a deadline for the preceding IOSQE_IO_LINK chain.
 // Expiry attempts cancellation; the linked operation may already have completed.
 // Caller must observe both the operation and timeout CQEs before retirement.
+// The immediate argument option follows [Uring.Timeout].
 func (ur *Uring) LinkTimeout(sqeCtx SQEContext, d time.Duration, options ...OpOptionFunc) error {
 	flags, timeoutFlags := ur.linkTimeoutOptions(options)
 	ctx := sqeCtx.OrFlags(flags)
 	nano := d.Nanoseconds()
+	if timeoutFlags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 {
+		if nano < 0 {
+			return ErrInvalidParam
+		}
+		return ur.submitPacked6(ctx.WithOp(IORING_OP_LINK_TIMEOUT), 0, 0, uint64(nano), 1, timeoutFlags)
+	}
 	return ur.linkTimeout(ctx, &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}, int(timeoutFlags))
 }
 
@@ -1286,7 +1356,7 @@ func (ur *Uring) ZCRXFlushRQ(zcrxID uint32) error {
 // The returned BufferRing is initialized and empty; populate it with Add and
 // publish staged buffers with Advance.
 func (ur *Uring) RegisterBufRingMMAP(entries int, groupID uint16) (*BufferRing, error) {
-	return ur.registerBufferRing(entries, groupID, IOU_PBUF_RING_MMAP)
+	return ur.RegisterBufRingWithMinLeft(entries, groupID, IOU_PBUF_RING_MMAP, 0)
 }
 
 // RegisterBufRingIncremental registers a buffer ring in incremental consumption mode.
@@ -1296,7 +1366,7 @@ func (ur *Uring) RegisterBufRingMMAP(entries int, groupID uint16) (*BufferRing, 
 // The returned BufferRing is initialized and empty; populate it with Add and
 // publish staged buffers with Advance before submitting buffer-select I/O.
 func (ur *Uring) RegisterBufRingIncremental(entries int, groupID uint16) (*BufferRing, error) {
-	return ur.registerBufferRing(entries, groupID, IOU_PBUF_RING_INC)
+	return ur.RegisterBufRingWithMinLeft(entries, groupID, IOU_PBUF_RING_INC, 0)
 }
 
 // RegisterBufRingWithFlags registers a buffer ring with specified flags.
@@ -1305,11 +1375,15 @@ func (ur *Uring) RegisterBufRingIncremental(entries int, groupID uint16) (*Buffe
 // The returned BufferRing is initialized and empty; populate it with Add and
 // publish staged buffers with Advance.
 func (ur *Uring) RegisterBufRingWithFlags(entries int, groupID uint16, flags uint16) (*BufferRing, error) {
-	return ur.registerBufferRing(entries, groupID, flags)
+	return ur.RegisterBufRingWithMinLeft(entries, groupID, flags, 0)
 }
 
-func (ur *Uring) registerBufferRing(entries int, groupID uint16, flags uint16) (*BufferRing, error) {
-	r, backing, mmapSize, err := ur.registerBufRingWithFlags(entries, groupID, flags)
+// RegisterBufRingWithMinLeft works like [Uring.RegisterBufRingWithFlags].
+// A nonzero minLeft requires IOU_PBUF_RING_INC and kernel support. After a
+// partial receive, Linux retires the buffer if fewer than minLeft bytes remain.
+// Zero keeps the default behavior. Check [CQEView.HasBufferMore] before reuse.
+func (ur *Uring) RegisterBufRingWithMinLeft(entries int, groupID, flags uint16, minLeft uint32) (*BufferRing, error) {
+	r, backing, mmapSize, err := ur.registerBufRingWithFlags(entries, groupID, flags, minLeft)
 	if err != nil {
 		return nil, err
 	}
@@ -1355,8 +1429,8 @@ func (ur *Uring) RegisterFilesSparse(count uint32) error {
 // within the registered file table.
 // The call is synchronous. fds may be reused after it returns.
 // Linux can return a positive prefix count with a nil error. Full completion
-// requires updated == len(fds). If Linux clears a slot and encounters EBADF or
-// ENOMEM acquiring the replacement, that slot stays empty even when updated is zero.
+// requires updated == len(fds). A failed replacement can leave the previous
+// file or an empty slot. Set or clear that slot explicitly before relying on it.
 // Values below -1, including IORING_REGISTER_FILES_SKIP, yield ErrInvalidParam.
 //
 // For an asynchronous update, use [Uring.FilesUpdate] and retain fds through
@@ -1383,9 +1457,15 @@ func (ur *Uring) RegisteredFileCount() int {
 // Query Interface
 // ========================================
 
-// QueryOpcodes queries the kernel for supported io_uring operations.
-// Returns detailed information about supported opcodes, features, and flags.
-// Requires the Linux 6.18+ baseline.
+// SupportsOpcode reports whether the startup probe found kernel support for op.
+// Call it after [Uring.Start] succeeds and before [Uring.Stop]. The ring layout,
+// operation flags and target file can impose additional requirements.
+func (ur *Uring) SupportsOpcode(op uint8) bool {
+	return ur.ioUring.supportsOpcode(op)
+}
+
+// QueryOpcodes returns opcode counts and kernel feature and flag masks.
+// Use [Uring.SupportsOpcode] to check an individual request opcode.
 func (ur *Uring) QueryOpcodes() (*QueryOpcode, error) {
 	return ur.queryOpcodes()
 }
@@ -1826,17 +1906,17 @@ func (ur *Uring) UringCmdInline(sqeCtx SQEContext, cmdOp uint32, cmdData []byte,
 	return ur.ioUring.uringCmdInline(sqeCtx.OrFlags(flags), cmdOp, cmdData, cmdFlags)
 }
 
-// Nop128 submits a 128-byte NOP operation.
-// Requires a ring created with Options.SQE128; otherwise it returns
-// ErrNotSupported.
+// Nop128 submits IORING_OP_NOP128. It returns [ErrNotSupported] before
+// submission if the ring lacks 128-byte slots or [Uring.SupportsOpcode]
+// reports that the kernel lacks this opcode.
 func (ur *Uring) Nop128(sqeCtx SQEContext, options ...OpOptionFunc) error {
 	flags := ur.operationOptions(options)
 	return ur.ioUring.nop128(sqeCtx.OrFlags(flags))
 }
 
-// UringCmd128 submits the separate IORING_OP_URING_CMD128 operation.
-// It provides up to 80 bytes of inline command data inside the SQE and requires
-// a ring created with Options.SQE128; otherwise it returns ErrNotSupported.
+// UringCmd128 submits IORING_OP_URING_CMD128 with up to 80 inline bytes.
+// It returns [ErrNotSupported] before submission unless the ring has 128-byte
+// slots and [Uring.SupportsOpcode] reports support for this opcode.
 func (ur *Uring) UringCmd128(sqeCtx SQEContext, cmdOp uint32, cmdData []byte, options ...OpOptionFunc) error {
 	flags, cmdFlags := ur.uringCmdOptions(options)
 	return ur.ioUring.uringCmd128(sqeCtx.OrFlags(flags), cmdOp, cmdData, cmdFlags)

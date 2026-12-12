@@ -48,6 +48,8 @@ Keep results, failures, terminality, and releases distinct. Neither terminal cal
 
 ## Timers and Linked Deadlines
 
+On kernels with immediate timeout arguments, pass `uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG)` to `Timeout`, `LinkTimeout` or `TimeoutUpdate` to encode nonnegative nanoseconds directly. This option replaces earlier timeout flags. Apply additive options such as `WithTimeoutMultishot()` afterward. A TIMEOUT probe covers the opcode only. An unsupported flag can fail in the CQE.
+
 For an independent one-shot timer, call `ring.Timeout(ctx, d, uring.WithCount(0))` to wait for time alone. The default count is one. An unrelated completion, such as a NOP, can satisfy that count and produce a timer CQE with `Res == 0`. Clock expiry reports `-ETIME`. If another request is still pending when the timer fires, keep driving it or cancel it and account for its terminal CQE. [Timeout defaults](../../interface_internal.go#L135) · [Poll with an independent timer](../../examples/timeout_linux_test.go#L139)
 
 For a periodic timer, pass `WithTimeoutMultishot()` and a relative interval. The default is one expiry. A positive `WithCount(n)` sets a limit of `n` expiries. Use `WithCount(0)` for no expiry limit. Each expiry reports `-ETIME`. `IORING_CQE_F_MORE` means the timer remains active. Reap its terminal CQE before reusing its identity. [Linux timer completion](https://github.com/torvalds/linux/blob/v6.18/io_uring/timeout.c#L57-L90)
@@ -62,7 +64,7 @@ Link direction also matters. If an ordinary `Timeout` itself carries `IOSQE_IO_L
 
 Pass the timer’s submitted `user_data` to `TimeoutUpdate` or `TimeoutRemove`. Give each outstanding update or removal its own `IORING_OP_TIMEOUT_REMOVE` context. Leave `IOSQE_CQE_SKIP_SUCCESS` clear to observe its zero result on success. Successful removal gives the timer a separate terminal `-ECANCELED`. If the control reports `-ENOENT` or `-EALREADY` during expiry, keep routing the original timer through its terminal CQE. [Update and removal tests](../../integration_linux_test.go#L357) · [Control results](https://github.com/axboe/liburing/blob/liburing-2.13/man/io_uring_prep_timeout_update.3#L61-L78)
 
-To reschedule an armed `LinkTimeout`, target the deadline’s ID and pass `uring.WithTimeoutFlags(uring.IORING_LINK_TIMEOUT_UPDATE)` to `TimeoutUpdate`. Account for the update, the linked deadline and the operation it guards. [Linked timeout lookup](https://github.com/torvalds/linux/blob/v6.18/io_uring/timeout.c#L494-L502)
+To reschedule an armed `LinkTimeout`, target the deadline’s ID and pass `uring.WithTimeoutFlags(uring.IORING_LINK_TIMEOUT_UPDATE)` to `TimeoutUpdate`. For an immediate argument, combine both bits in one call to `uring.WithTimeoutFlags(uring.IORING_LINK_TIMEOUT_UPDATE | uring.IORING_TIMEOUT_IMMEDIATE_ARG)`. The update uses the timer’s original clock. Account for the update, the linked deadline and the operation it guards. [Linked timeout lookup](https://github.com/torvalds/linux/blob/v6.18/io_uring/timeout.c#L494-L502) · [Update flags and clock](https://github.com/torvalds/linux/blob/v7.3/io_uring/timeout.c)
 
 ## Release Each Owner
 

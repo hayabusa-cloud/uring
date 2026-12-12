@@ -25,6 +25,68 @@ import (
 	"code.hybscloud.com/zcall"
 )
 
+func TestSupportsOpcodeStartupSnapshot(t *testing.T) {
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
+	ring, err := New(testMinimalBufferOptions, func(o *Options) { o.MultiIssuers = false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStartRing(t, ring)
+	raw := func(capacity uintptr) ioUringProbe {
+		var probe ioUringProbe
+		if _, errno := zcall.IoUringRegister(uintptr(ring.RingFD()), IORING_REGISTER_PROBE, unsafe.Pointer(&probe), capacity); errno != 0 {
+			t.Fatal(errno)
+		}
+		return probe
+	}
+	short, full := raw(1), raw(256)
+	if short.opsLen != 1 || short.lastOp != full.lastOp || short.ops[0] != full.ops[0] {
+		t.Fatal("short probe did not return the first entry")
+	}
+	var want [256]bool
+	for _, entry := range full.ops[:full.opsLen] {
+		want[entry.op] = entry.flags&IO_URING_OP_SUPPORTED != 0
+	}
+	check := func() {
+		t.Helper()
+		for op, supported := range want {
+			if ring.SupportsOpcode(uint8(op)) != supported {
+				t.Fatalf("opcode %d: want supported=%t", op, supported)
+			}
+		}
+	}
+	check()
+	if err := ring.Start(); !errors.Is(err, ErrExists) {
+		t.Fatalf("second Start: %v", err)
+	}
+	if err := ring.ResizeRings(64, 128); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if got := testing.AllocsPerRun(100, func() {
+		if !ring.SupportsOpcode(IORING_OP_NOP) || ring.SupportsOpcode(255) {
+			t.Fatal("unexpected probe result")
+		}
+	}); got != 0 {
+		t.Fatalf("lookup allocations = %v", got)
+	}
+}
+
+func TestStartProbeFailureClosesRing(t *testing.T) {
+	// Linux reserves -1 for registrations without a ring. Use -2 to force EBADF.
+	ring := &Uring{ioUring: &ioUring{ringFd: -2, pollerFd: -1}}
+	if err := ring.Start(); !errors.Is(err, zcall.Errno(zcall.EBADF)) {
+		t.Fatalf("Start with invalid ring fd: %v, want EBADF", err)
+	}
+	if ring.ops != nil || ring.buffersPool != nil {
+		t.Fatal("failed startup left probe or buffer state")
+	}
+	if err := ring.Start(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Start after failed probe: %v, want ErrClosed", err)
+	}
+}
+
 func TestNewIoUringRejectsEntriesOutsideSetupDomain(t *testing.T) {
 	for _, entries := range []int{-1, 0, EntriesHuge + 1} {
 		ur, err := newIoUring(entries)
@@ -1073,6 +1135,84 @@ func TestMessageSubmitAcceptsIovecDomainEndpoints(t *testing.T) {
 	}
 }
 
+func TestImmediateTimeoutFields(t *testing.T) {
+	const target = 0x1020304050607080
+	const d = time.Second + 123
+	const bit = IORING_TIMEOUT_IMMEDIATE_ARG
+	opt := WithTimeoutFlags(bit)
+	ctx := ForFD(1)
+	ring := newWrapperSyntheticSubmitRing(t, 4)
+	for _, err := range []error{
+		ring.Timeout(ctx, -1, opt),
+		ring.Timeout(ctx, d, opt, WithCount(-1)),
+		ring.TimeoutUpdate(ctx, target, -1, false, opt),
+		ring.LinkTimeout(ctx, -1, opt),
+	} {
+		if !errors.Is(err, ErrInvalidParam) || ring.sqCount() != 0 {
+			t.Fatalf("invalid timer: err=%v queued=%d", err, ring.sqCount())
+		}
+	}
+	for i := range uint32(3) {
+		e := ring.sq.sqeAt(i)
+		*e = ioUringSqe{off: 9, addr: 9, bufIndex: 9, spliceFdIn: 9, pad: [2]uint64{9, 9}}
+	}
+	if err := ring.Timeout(ctx, d, opt, WithCount(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.LinkTimeout(ctx, d, opt); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.TimeoutUpdate(ctx, target, d, true, opt); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []ioUringSqe{
+		{opcode: IORING_OP_TIMEOUT, addr: uint64(d), off: 2, len: 1, uflags: bit},
+		{opcode: IORING_OP_LINK_TIMEOUT, addr: uint64(d), len: 1, uflags: bit},
+		{opcode: IORING_OP_TIMEOUT_REMOVE, addr: target, off: uint64(d), uflags: bit | IORING_TIMEOUT_UPDATE | IORING_TIMEOUT_ABS},
+	} {
+		want.fd, want.userData = ctx.FD(), ctx.WithOp(want.opcode).Raw()
+		if got := *ring.sq.sqeAt(uint32(i)); got != want {
+			t.Fatalf("slot %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestOptionalBufferFields(t *testing.T) {
+	var reg ioUringBufReg
+	if unsafe.Sizeof(reg) != 40 || unsafe.Offsetof(reg.minLeft) != 16 {
+		t.Fatalf("buffer registration size=%d min_left offset=%d", unsafe.Sizeof(reg), unsafe.Offsetof(reg.minLeft))
+	}
+	ring := newWrapperSyntheticSubmitRing(t, 1)
+	ring.bufs = [][]byte{make([]byte, 8), make([]byte, 8)}
+	ctx := PackDirect(0, 0, 42, 0)
+	for _, recv := range []bool{false, true} {
+		op, msg := uint8(IORING_OP_SEND), uint32(0)
+		if recv {
+			op, msg = IORING_OP_RECV, MSG_WAITALL
+		}
+		allocs := testing.AllocsPerRun(100, func() {
+			var err error
+			if recv {
+				err = ring.ReceiveFixedFD(ctx, 7, 1)
+			} else {
+				err = ring.SendFixedFD(ctx, 7, 1)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			atomic.StoreUint32(ring.sq.kHead, atomic.LoadUint32(ring.sq.kTail))
+		})
+		want := ioUringSqe{
+			opcode: op, fd: 7, ioprio: IORING_RECVSEND_FIXED_BUF, uflags: msg,
+			bufIndex: 1, addr: uint64(uintptr(unsafe.Pointer(&ring.bufs[1][0]))), len: 8,
+			userData: ctx.WithOp(op).WithFD(7).Raw(),
+		}
+		if got := *ring.sq.sqeAt(0); got != want || allocs != 0 {
+			t.Fatalf("got %+v with %v allocs, want %+v with zero allocs", got, allocs, want)
+		}
+	}
+}
+
 func TestTimeoutCountDomain(t *testing.T) {
 	maxCount := uint64(^uint32(0))
 	valid := []int{0}
@@ -1808,13 +1948,13 @@ func TestRingLayoutHelpers(t *testing.T) {
 	ur := &ioUring{
 		sq:  ioUringSq{ringSz: 64},
 		cq:  ioUringCq{ringSz: 96},
-		ops: []ioUringProbeOp{{op: IORING_OP_NOP}},
+		ops: []ioUringProbeOp{{op: IORING_OP_NOP}, {op: IORING_OP_WRITE}},
 	}
 	if got := ur.ringMapSz(); got != 96 {
 		t.Fatalf("ringMapSz() = %d, want 96", got)
 	}
-	if !ur.supportsOpcode(IORING_OP_NOP) {
-		t.Fatal("supportsOpcode did not find registered NOP")
+	if !ur.supportsOpcode(IORING_OP_NOP) || !ur.supportsOpcode(IORING_OP_WRITE) {
+		t.Fatal("supportsOpcode missed an entry in the sparse probe")
 	}
 	if ur.supportsOpcode(IORING_OP_READ) {
 		t.Fatal("supportsOpcode found unregistered READ")

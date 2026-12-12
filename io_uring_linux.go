@@ -493,7 +493,7 @@ func (ur *ioUring) unregisterFiles() error {
 }
 
 func (ur *ioUring) registerBufRing(entries int, groupID uint16) (*ioUringBufRing, []byte, error) {
-	r, backing, _, err := ur.registerBufRingWithFlags(entries, groupID, 0)
+	r, backing, _, err := ur.registerBufRingWithFlags(entries, groupID, 0, 0)
 	return r, backing, err
 }
 
@@ -504,23 +504,23 @@ func (ur *ioUring) registerBufRing(entries int, groupID uint16) (*ioUringBufRing
 //
 // Returns the buffer ring pointer and the backing slice (nil for mmap mode).
 // Caller must keep the backing slice reachable while the registration is live.
-func (ur *ioUring) registerBufRingWithFlags(entries int, groupID uint16, flags uint16) (*ioUringBufRing, []byte, uintptr, error) {
-	if entries < 1 || entries > (1<<15) {
+func (ur *ioUring) registerBufRingWithFlags(entries int, groupID, flags uint16, minLeft uint32) (*ioUringBufRing, []byte, uintptr, error) {
+	if entries < 1 || entries > (1<<15) || minLeft != 0 && flags&IOU_PBUF_RING_INC == 0 {
 		return nil, nil, 0, ErrInvalidParam
 	}
 	entries = roundToPowerOf2(entries)
+	reg := ioUringBufReg{
+		ringEntries: uint32(entries),
+		bgid:        groupID,
+		flags:       flags,
+		minLeft:     minLeft,
+	}
 
 	var r *ioUringBufRing
 	var backing []byte
 
 	if flags&IOU_PBUF_RING_MMAP != 0 {
 		// Kernel allocates memory - register first, then mmap
-		reg := ioUringBufReg{
-			ringAddr:    0, // Kernel will allocate
-			ringEntries: uint32(entries),
-			bgid:        groupID,
-			flags:       flags,
-		}
 		_, errno := zcall.IoUringRegister(uintptr(ur.ringFd), IORING_REGISTER_PBUF_RING, unsafe.Pointer(&reg), 1)
 		if errno != 0 {
 			return nil, nil, 0, errFromErrno(errno)
@@ -545,14 +545,7 @@ func (ur *ioUring) registerBufRingWithFlags(entries int, groupID uint16, flags u
 		backing = iobuf.AlignedMem(entries*int(unsafe.Sizeof(ioUringBuf{})), iobuf.PageSize)
 		// Direct conversion without going through uintptr to satisfy checkptr
 		r = (*ioUringBufRing)(unsafe.Pointer(unsafe.SliceData(backing)))
-		ringAddr := uint64(uintptr(unsafe.Pointer(r)))
-
-		reg := ioUringBufReg{
-			ringAddr:    ringAddr,
-			ringEntries: uint32(entries),
-			bgid:        groupID,
-			flags:       flags,
-		}
+		reg.ringAddr = uint64(uintptr(unsafe.Pointer(r)))
 		_, errno := zcall.IoUringRegister(uintptr(ur.ringFd), IORING_REGISTER_PBUF_RING, unsafe.Pointer(&reg), 1)
 		if errno != 0 {
 			return nil, nil, 0, errFromErrno(errno)
@@ -1069,7 +1062,8 @@ type ioUringBufReg struct {
 	ringEntries uint32
 	bgid        uint16
 	flags       uint16 // IOU_PBUF_RING_* flags
-	_           [3]uint64
+	minLeft     uint32
+	_           [5]uint32
 }
 
 // ioUringBufStatus mirrors struct io_uring_buf_status
@@ -1287,8 +1281,8 @@ type QueryHdr struct {
 // QueryOpcode returns information about supported io_uring operations.
 // Fields before ResultSize match struct io_uring_query_opcode in Linux.
 type QueryOpcode struct {
-	NrRequestOpcodes  uint32 // Number of supported IORING_OP_* opcodes
-	NrRegisterOpcodes uint32 // Number of supported IORING_REGISTER_* opcodes
+	NrRequestOpcodes  uint32 // Upper bound (exclusive) for request opcodes
+	NrRegisterOpcodes uint32 // Upper bound (exclusive) for registration opcodes
 	FeatureFlags      uint64 // Raw kernel feature bitmask returned by IORING_REGISTER_QUERY
 	RingSetupFlags    uint64 // Bitmask of IORING_SETUP_* flags
 	EnterFlags        uint64 // Bitmask of IORING_ENTER_* flags
@@ -1827,24 +1821,25 @@ func (ur *ioUring) resizeRings(newSQSize, newCQSize uint32) error {
 		}
 		keep := &ur.submit.keepAlive[newIndex]
 		*keep = oldKeepAlive[oldIndex]
-		// Iovec slices and ext pointers retain their original backing. Inline
-		// timespecs have only integer SQE addresses, so rebase those addresses.
-		oldAddr := uint64(uintptr(unsafe.Pointer(&oldKeepAlive[oldIndex].timespec)))
-		newAddr := uint64(uintptr(unsafe.Pointer(&keep.timespec)))
+		// Only pointers to slot-owned timespecs move. Immediate nanoseconds
+		// can have the same bits as the old address.
+		var arg *uint64
 		switch sqe.opcode {
 		case IORING_OP_TIMEOUT, IORING_OP_LINK_TIMEOUT:
-			if sqe.addr != oldAddr {
-				continue
-			}
-			sqe.addr = newAddr
+			arg = &sqe.addr
 		case IORING_OP_TIMEOUT_REMOVE:
-			if sqe.uflags&IORING_TIMEOUT_UPDATE_MASK == 0 || sqe.off != oldAddr {
+			if sqe.uflags&IORING_TIMEOUT_UPDATE_MASK == 0 {
 				continue
 			}
-			sqe.off = newAddr
+			arg = &sqe.off
 		default:
 			continue
 		}
+		oldAddr := uint64(uintptr(unsafe.Pointer(&oldKeepAlive[oldIndex].timespec)))
+		if sqe.uflags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 || *arg != oldAddr {
+			continue
+		}
+		*arg = uint64(uintptr(unsafe.Pointer(&keep.timespec)))
 		ctx := SQEContextFromRaw(sqe.userData)
 		switch ctx.Mode() {
 		case CtxModeIndirect:

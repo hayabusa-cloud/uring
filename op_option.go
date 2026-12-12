@@ -107,7 +107,9 @@ func WithFlags(flags uint8) OpOptionFunc {
 	}
 }
 
-// WithIOPrio sets the raw I/O priority value.
+// WithIOPrio sets the raw SQE ioprio field. For [Uring.SendFixedFD] and
+// [Uring.ReceiveFixedFD], use it for IORING_RECVSEND_POLL_FIRST. The methods
+// set IORING_RECVSEND_FIXED_BUF and the registered buffer index together.
 func WithIOPrio(ioprio uint16) OpOptionFunc {
 	return func(opt *OpOption) {
 		opt.IOPrio = ioprio
@@ -142,6 +144,8 @@ func WithBacklog(n int) OpOptionFunc {
 // [Uring.Send], [Uring.SendFD], [Uring.Receive], and [Uring.ReceiveFD] use a
 // nonnegative byte offset within the supplied buffer. Receive operations
 // with buffer selection ignore this option.
+// [Uring.SendFixedFD] and [Uring.ReceiveFixedFD] use a byte offset within
+// the selected registered buffer. Without [WithN] they use the remaining range.
 // [ZCTracker.SendZC] uses a byte offset within its buffer;
 // [ZCTracker.SendZCFixed] uses one within its explicit offset/length range.
 func WithOffset(offset int64) OpOptionFunc {
@@ -155,6 +159,8 @@ func WithOffset(offset int64) OpOptionFunc {
 // [Uring.Send], [Uring.SendFD], [Uring.Receive], and [Uring.ReceiveFD] require
 // it to fit the supplied buffer after [WithOffset]. Receive operations with
 // buffer selection use [WithReadBufferSize] instead.
+// [Uring.SendFixedFD] and [Uring.ReceiveFixedFD] require the requested range
+// to fit the selected registered buffer.
 // [ZCTracker.SendZC] and [ZCTracker.SendZCFixed] require a positive limit that
 // fits the selected buffer range after [WithOffset].
 // [Uring.WriteFixed], [Uring.Splice], and [Uring.Tee] use their explicit lengths.
@@ -215,6 +221,8 @@ func WithWriteBufferSize(n int) OpOptionFunc {
 // WithTimeoutFlags replaces the timeout flags. A timer accepts at most one
 // clock selector (IORING_TIMEOUT_BOOTTIME or IORING_TIMEOUT_REALTIME).
 // IORING_TIMEOUT_MULTISHOT requires a relative interval.
+// IORING_TIMEOUT_IMMEDIATE_ARG encodes a nonnegative duration directly in the
+// SQE for Timeout, LinkTimeout and TimeoutUpdate on supporting kernels.
 func WithTimeoutFlags(flags uint32) OpOptionFunc {
 	return func(opt *OpOption) {
 		opt.TimeoutFlags = flags

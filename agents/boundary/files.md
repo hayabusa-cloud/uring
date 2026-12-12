@@ -6,11 +6,11 @@ A process fd names an entry in the process descriptor table. A fixed-file index 
 
 `RegisterFiles` takes a reference to each supplied file. Once registration succeeds, closing the original process fd leaves that reference in place. `RegisterFilesSparse` starts with empty slots. `RegisteredFileCount` reports the size of a table created by these methods, including empty slots. [Linux registration](https://github.com/torvalds/linux/blob/v6.18/io_uring/rsrc.c#L561-L601)
 
-For a read or poll with `IOSQE_FIXED_FILE`, `CQEView.FD()` returns the submitted slot. Linux holds the file it finds at lookup across later replacements. For example, a read linked behind a blocked poll can reach a replacement installed after both SQEs were consumed. If the request must use a particular file, keep that binding through its matched terminal CQE unless you have earlier evidence of acquisition. [Linux lookup](https://github.com/torvalds/linux/blob/v6.18/io_uring/io_uring.c#L1998-L2015) · [Linked-read test](../../registration_contract_linux_test.go#L143)
+For a read or poll with `IOSQE_FIXED_FILE`, `CQEView.FD()` returns the submitted slot. Linux holds the file it finds at lookup across later replacements. For example, a read linked behind a blocked poll can reach a replacement installed after both SQEs were consumed. If the request must use a particular file, keep that binding through its matched terminal CQE unless you have earlier evidence of acquisition. [Linux lookup](https://github.com/torvalds/linux/blob/v6.18/io_uring/io_uring.c#L1998-L2015) · [Linked-read test](../../registration_contract_linux_test.go#L145)
 
 ## Updating Slots
 
-`RegisterFilesUpdate` installs process fds starting at the given offset. Use `-1` to clear a slot. The returned count covers the processed prefix and can be short with a nil error. If Linux clears the next slot and encounters `EBADF` or `ENOMEM` acquiring the replacement, that slot stays empty, even on a first-entry failure. Later slots keep their files. [Linux update](https://github.com/torvalds/linux/blob/v6.18/io_uring/rsrc.c#L224-L287) · [Partial-update test](../../registration_contract_linux_test.go#L105)
+`RegisterFilesUpdate` installs process fds starting at the given offset. Use `-1` to clear a slot. The returned count covers the processed prefix and can be short with a nil error. A failed replacement can leave the previous file or an empty slot, even when the count is zero. Set or clear the failed slot explicitly before relying on it. Later slots keep their files. [Linux update](https://github.com/torvalds/linux/blob/v6.18/io_uring/rsrc.c#L224-L287) · [Partial-update test](../../registration_contract_linux_test.go#L105)
 
 `RegisterFilesUpdate` returns synchronously. The SQE operation `FilesUpdate` can write allocated indexes back to its input array. [Array lifetimes](resources.md#registration) · [SQE fields](encoding.md#direct-files)
 
@@ -30,7 +30,7 @@ Give every success an owner, including a final CQE and any accept reaped after a
 
 ## Send File Descriptors on a Unix Stream
 
-To pass `SCM_RIGHTS` with `SendMsgHeader` on a Linux `AF_UNIX` stream socket, include at least one payload byte. Keep the listed process fds bound to their files and the header and its storage immutable through the send CQE. Enable `NotifySucceed` and leave `IOSQE_CQE_SKIP_SUCCESS` clear to observe the byte count. A full SQ returns `iox.ErrWouldBlock` before admission, so the original payload and control are still pending. [Send contract](../../interface_linux.go#L924-L939) · [Linux descriptor lookup](https://github.com/torvalds/linux/blob/v6.18/net/core/scm.c#L103-L125) · [Unix socket manual](https://man7.org/linux/man-pages/man7/unix.7.html)
+To pass `SCM_RIGHTS` with `SendMsgHeader` on a Linux `AF_UNIX` stream socket, include at least one payload byte. Keep the listed process fds bound to their files and the header and its storage immutable through the send CQE. Enable `NotifySucceed` and leave `IOSQE_CQE_SKIP_SUCCESS` clear to observe the byte count. A full SQ returns `iox.ErrWouldBlock` before admission, so the original payload and control are still pending. [Send contract](../../interface_linux.go#L980-L995) · [Linux descriptor lookup](https://github.com/torvalds/linux/blob/v6.18/net/core/scm.c#L103-L125) · [Unix socket manual](https://man7.org/linux/man-pages/man7/unix.7.html)
 
 A matched positive `Res` means Linux queued the rights with the first bytes. After a short send, advance the iovecs by `Res` and omit those rights from the suffix. If they were the only control message, set `Control = nil` and `Controllen = 0` on the next header. Reattaching them can give the peer a second set of fds. If the protocol needs confirmation of receipt, have the peer acknowledge it. [Linux stream send](https://github.com/torvalds/linux/blob/v6.18/net/unix/af_unix.c#L2436-L2467) · [Short send and linked NOP](../../sendmsg_header_linux_test.go#L335)
 
@@ -42,7 +42,7 @@ A successful `RecvMsg` on a Linux `AF_UNIX` datagram carrying three fds and no p
 
 ## Installing a Process FD
 
-On success, `FixedFdInstall` reports a new process fd for the registered file in `Res`. The fd and the ring slot can be closed independently. To close the slot through `Uring.Close`, pass its index with `IOSQE_FIXED_FILE`. [Installation test](../../integration_linux_test.go#L1500) · [Close encoding](../../operations_linux.go#L430) · [Installation manual](https://github.com/axboe/liburing/blob/liburing-2.13/man/io_uring_prep_fixed_fd_install.3)
+On success, `FixedFdInstall` reports a new process fd for the registered file in `Res`. The fd and the ring slot can be closed independently. To close the slot through `Uring.Close`, pass its index with `IOSQE_FIXED_FILE`. [Installation test](../../integration_linux_test.go#L1500) · [Close encoding](../../operations_linux.go#L435) · [Installation manual](https://github.com/axboe/liburing/blob/liburing-2.13/man/io_uring_prep_fixed_fd_install.3)
 
 ## Inter-Ring File Transfers
 

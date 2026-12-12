@@ -127,6 +127,7 @@ if completionErr != nil {
 | Type | Role |
 |------|------|
 | `Uring` | Ring setup, submission, completion reaping, and operation methods |
+| `Features` | Mapped SQE width and queue capacities. Use `Uring.SupportsOpcode` for kernel opcode support. |
 | `Options` | Ring entries, registered-buffer budget, buffer-group scale, and completion visibility |
 | `SQEContext` | Packed submission context stored in `user_data` |
 | `CQEView` | Copied completion descriptor with decoded accessors and mode-sensitive borrowed targets |
@@ -147,7 +148,7 @@ Operations:
 |------|---------|
 | Socket | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`, plus `*Direct` variants |
 | Connection | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| Socket I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| Socket I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | File I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | File mgmt | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -169,6 +170,25 @@ Operations:
 `PollAddLevel` and `PollAddMultishotLevel` always return `ErrNotSupported`; Linux io_uring does not admit the level flag for `IORING_OP_POLL_ADD`.
 
 `Uring.Close` submits `IORING_OP_CLOSE` for a target file descriptor. It is not a ring teardown method.
+
+### Choosing a command after startup
+
+After `Start`, `ring.SupportsOpcode(op)` reads the cached probe. `QueryOpcodes` reports counts and flag masks. For a TCP socket `fd`, either command below can query the number of unread bytes. If you want the wide form, check both the slot width and the opcode before submitting.
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+A nil return means the request was queued. Read the byte count or error from the matching CQE. A command failure leaves the startup probe unchanged.
+
+Some options reuse an existing opcode. Check support for [registered socket buffers](agents/recipes/buffers.md#registered-socket-buffers), [inline timer arguments](agents/recipes/lifecycle.md#timers-and-linked-deadlines) and [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive) separately.
 
 ## Context transport
 
@@ -245,11 +265,11 @@ for i := range n {
 
 ## Buffer provisioning
 
-`uring` has three practical buffer paths. Registered buffers are pinned during ring setup and used by fixed-buffer file I/O. Provided buffer rings let the kernel choose a receive buffer and report the selected buffer ID in the CQE. Bundle receives consume buffers in publication order, which can differ from numeric ID order after recycling. `Uring.BundleIterator` preserves that order. The standalone `NewBundleIterator` requires consecutive IDs modulo the ring size.
+`uring` has three practical buffer paths. `Start` registers fixed buffers for file I/O and, on supporting kernels, socket I/O. Provided buffer rings let the kernel choose a receive buffer and report the selected buffer ID in the CQE. Bundle receives consume buffers in publication order, which can differ from numeric ID order after recycling. `Uring.BundleIterator` preserves that order. The standalone `NewBundleIterator` requires consecutive IDs modulo the ring size.
 
 - fixed-size provided buffers through `ReadBufferSize` and `ReadBufferNum`
 - multi-size buffer groups through `MultiSizeBuffer`
-- registered fixed buffers through `LockedBufferMem`, `RegisteredBuffer`, `ReadFixed`, and `WriteFixed`
+- registered buffers through `LockedBufferMem` and `RegisteredBuffer`, used by `ReadFixed`, `WriteFixed`, `ReceiveFixedFD` and `SendFixedFD`
 
 For most systems the configuration helpers are the easiest entry point:
 
@@ -301,6 +321,8 @@ if err := bufRing.Advance(entries); err != nil {
 pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
+
+To retire tails shorter than 64 bytes on a supporting kernel, replace the registration call with `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)`. A tail of exactly 64 bytes remains available.
 
 `BufferRing.Add` stages entries; `BufferRing.Advance` publishes them and transfers ownership to the kernel. Keep `backing` reachable. Dispatch this receiver's CQEs once, serially in CQ order; it tracks offsets independently for each buffer ID.
 
@@ -501,6 +523,8 @@ Keep live Go pointer roots reachable outside `UserData`. The GC does not trace t
 ### Deadline composition
 
 For a standalone timer that waits for time alone, use `ring.Timeout(ctx, d, uring.WithCount(0))`. The default count is one, so another completion can finish the timer with result zero before it expires. Clock expiry reports `-ETIME`. [Timers and linked deadlines](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
+
+On kernels supporting inline nanoseconds, use `ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))`. This changes how the duration is encoded. It keeps the same expiry result.
 
 `LinkTimeout` applies to the preceding SQE marked `IOSQE_IO_LINK`. On a started ring with a single owner, check capacity and queue the two SQEs together before any other submission or `Wait`. The return count below records how many requests the caller must still reap. Use a nonempty receive buffer and keep its address stable until the receive CQE. Assign a distinct `pairID` to each live pair. Reuse it after handling both completions and any control replies that refer to the pair.
 

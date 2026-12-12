@@ -127,6 +127,7 @@ if completionErr != nil {
 | Tipo                  | Papel                                                                                                             |
 |-----------------------|-------------------------------------------------------------------------------------------------------------------|
 | `Uring`               | Inicialización del anillo, envío, recolección de completados y métodos de operación                               |
+| `Features` | Ancho de los SQE y capacidad de las colas del ring. Consulte `Uring.SupportsOpcode` para saber si el kernel admite un opcode. |
 | `Options`             | Entradas del anillo, presupuesto de búferes registrados, escala de grupos de búferes y visibilidad de completados |
 | `SQEContext` | Contexto de envío codificado en `user_data` |
 | `CQEView`             | Descriptor copiado de completado con accesores decodificados y objetivos prestados según el modo                  |
@@ -147,7 +148,7 @@ Operaciones:
 |------|---------|
 | Socket | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`, más variantes `*Direct` |
 | Conexión | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| Socket I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| Socket I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | Archivo I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | Gestión arch. | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -169,6 +170,25 @@ Operaciones:
 `PollAddLevel` y `PollAddMultishotLevel` siempre devuelven `ErrNotSupported`; io_uring de Linux no admite el indicador de nivel para `IORING_OP_POLL_ADD`.
 
 `Uring.Close` envía `IORING_OP_CLOSE` sobre un descriptor de archivo destino. No es un método de desmontaje del ring.
+
+### Elección del comando tras el arranque
+
+Después de `Start`, `ring.SupportsOpcode(op)` consulta el resultado del sondeo inicial. `QueryOpcodes` devuelve recuentos y máscaras de flags. Ambos comandos del ejemplo consultan los bytes sin leer en el socket TCP `fd`. Para usar el formato ampliado, compruebe el ancho de la entrada y el soporte del opcode antes del envío.
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+Si la llamada devuelve `nil`, la solicitud está en la cola. Lea el número de bytes o el error en la CQE correspondiente. Un fallo del comando no cambia el resultado del sondeo inicial.
+
+Algunas opciones reutilizan opcodes existentes. Compruebe por separado la compatibilidad con los [búferes registrados para sockets](agents/recipes/buffers.md#registered-socket-buffers), los [argumentos inmediatos de los temporizadores](agents/recipes/lifecycle.md#timers-and-linked-deadlines) y [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive).
 
 ## Transporte de contexto
 
@@ -245,11 +265,11 @@ Al completarse la operación, `CQEView` decodifica el modo de contexto correspon
 
 ## Provisión de búferes
 
-`uring` ofrece tres rutas prácticas para búferes. Los búferes registrados quedan fijados durante el arranque del ring y se usan con I/O de archivo con búfer fijo. Los anillos de búferes provistos permiten que el kernel elija un búfer de recepción y devuelva su ID en el CQE. Las recepciones agrupadas siguen el orden de publicación, que puede diferir del orden numérico de los ID después del reciclaje. `Uring.BundleIterator` conserva ese orden. El constructor independiente `NewBundleIterator` requiere ID consecutivos módulo el tamaño del ring.
+`uring` ofrece tres rutas prácticas para búferes. `Start` registra búferes fijos para la E/S de archivos y, cuando el kernel lo admite, de sockets. Los anillos de búferes provistos permiten que el kernel elija un búfer de recepción y devuelva su ID en el CQE. Las recepciones agrupadas siguen el orden de publicación, que puede diferir del orden numérico de los ID después del reciclaje. `Uring.BundleIterator` conserva ese orden. El constructor independiente `NewBundleIterator` requiere ID consecutivos módulo el tamaño del ring.
 
 - búferes provistos de tamaño fijo mediante `ReadBufferSize` y `ReadBufferNum`
 - grupos de búferes de varios tamaños mediante `MultiSizeBuffer`
-- búferes fijos registrados mediante `LockedBufferMem`, `RegisteredBuffer`, `ReadFixed` y `WriteFixed`
+- búferes registrados mediante `LockedBufferMem` y `RegisteredBuffer` para `ReadFixed`, `WriteFixed`, `ReceiveFixedFD` y `SendFixedFD`
 
 En la mayoría de los sistemas, las funciones auxiliares de configuración ofrecen un punto de partida directo:
 
@@ -301,6 +321,8 @@ if err := bufRing.Advance(entries); err != nil {
 pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
+
+Si el kernel lo admite, sustituya la llamada de registro por `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)` para retirar el búfer cuando queden menos de 64 bytes. Si quedan exactamente 64 bytes, siguen disponibles.
 
 `BufferRing.Add` prepara las entradas; `BufferRing.Advance` las publica y transfiere su propiedad al kernel. Mantenga `backing` accesible. Procese las CQE de este receptor una sola vez y de forma serializada, en el orden de la CQ; el receptor mantiene un desplazamiento independiente para cada ID de búfer.
 
@@ -501,6 +523,8 @@ Mantenga las raíces de punteros Go activas accesibles fuera de `UserData`. El G
 ### Composición de plazos
 
 Para que un temporizador independiente solo termine al vencer el plazo, use `ring.Timeout(ctx, d, uring.WithCount(0))`. El contador predeterminado es uno, por lo que otra operación que se complete puede hacer que el temporizador devuelva cero antes de vencer. Al expirar, devuelve `-ETIME`. [Temporizadores y plazos enlazados](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
+
+Si el kernel admite el valor en nanosegundos directamente en la SQE, use `ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))`. Cambia la codificación de la duración y se conserva el resultado al vencer el plazo.
 
 `LinkTimeout` aplica un plazo a la SQE anterior marcada con `IOSQE_IO_LINK`. Con un ring ya iniciado y un único propietario, compruebe la capacidad y encole ambas SQE seguidas, antes de cualquier otro envío o llamada a `Wait`. El recuento devuelto indica cuántas solicitudes siguen pendientes de recogida. Use un búfer de recepción no vacío y mantenga estable su dirección hasta recibir la CQE de recepción. Asigne un `pairID` distinto a cada par pendiente. Reutilícelo después de procesar ambas CQE y las respuestas a las operaciones de control que hagan referencia al par.
 

@@ -644,6 +644,16 @@ func (ur *Uring) SendFD(sqeCtx SQEContext, fd iofd.FD, p []byte, options ...OpOp
 	return ur.send(ctx, ioprio, p, uint64(offset), n)
 }
 
+// SendFixedFD reports that registered socket sends are unavailable on Darwin.
+func (ur *Uring) SendFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ErrNotSupported
+}
+
+// ReceiveFixedFD reports that registered socket receives are unavailable on Darwin.
+func (ur *Uring) ReceiveFixedFD(sqeCtx SQEContext, fd iofd.FD, bufIndex int, options ...OpOptionFunc) error {
+	return ErrNotSupported
+}
+
 // Timeout submits a timer. The Darwin simulator completes an admitted request with -ENOSYS.
 func (ur *Uring) Timeout(sqeCtx SQEContext, d time.Duration, options ...OpOptionFunc) error {
 	flags, cnt, timeoutFlags := ur.timeoutOptions(options)
@@ -992,6 +1002,14 @@ func (ur *Uring) RegisterBufRingIncremental(entries int, groupID uint16) (*Buffe
 func (ur *Uring) RegisterBufRingWithFlags(entries int, groupID uint16, flags uint16) (*BufferRing, error) {
 	return nil, ErrNotSupported
 }
+
+// RegisterBufRingWithMinLeft reports that buffer rings are unavailable on Darwin.
+func (ur *Uring) RegisterBufRingWithMinLeft(entries int, groupID, flags uint16, minLeft uint32) (*BufferRing, error) {
+	return nil, ErrNotSupported
+}
+
+// SupportsOpcode always returns false because Darwin has no Linux opcode probe.
+func (ur *Uring) SupportsOpcode(op uint8) bool { return false }
 
 // QueryOpcodes reports that io_uring opcode queries are unavailable on Darwin.
 func (ur *Uring) QueryOpcodes() (*QueryOpcode, error) {

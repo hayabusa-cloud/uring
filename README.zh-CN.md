@@ -127,6 +127,7 @@ if completionErr != nil {
 | 类型                    | 作用                               |
 |-----------------------|----------------------------------|
 | `Uring`               | Ring 的初始化、提交、完成回收及操作方法           |
+| `Features` | 已映射的 SQE 宽度和队列容量。用 `Uring.SupportsOpcode` 查询内核对单个 opcode 的支持。 |
 | `Options`             | Ring 条目数、注册缓冲区预算、缓冲区组配置及完成事件可见性  |
 | `SQEContext`          | 存储于 `user_data` 的紧凑提交上下文 |
 | `CQEView`             | 已复制完成描述符，提供解码访问器；模式相关目标仍为借用 |
@@ -147,7 +148,7 @@ if completionErr != nil {
 |------|------|
 | 套接字 | `TCP4Socket`, `TCP6Socket`, `UDP4Socket`, `UDP6Socket`, `UDPLITE4Socket`, `UDPLITE6Socket`, `SCTP4Socket`, `SCTP6Socket`, `UnixSocket`, `SocketRaw`，以及 `*Direct` 变体 |
 | 连接 | `Bind`, `Listen`, `Accept`, `AcceptDirect`, `Connect`, `Shutdown` |
-| 套接字 I/O | `Receive`, `Send`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
+| 套接字 I/O | `Receive`, `Send`, `ReceiveFixedFD`, `SendFixedFD`, `RecvMsg`, `SendMsg`, `SendMsgHeader`, `ReceiveBundle`, `ReceiveZeroCopy`, `Multicast`, `MulticastZeroCopy` |
 | Multishot | `AcceptMultishot`, `ReceiveMultishot`, `SubmitAcceptMultishot`, `SubmitAcceptDirectMultishot`, `SubmitReceiveMultishot`, `SubmitReceiveBundleMultishot` |
 | 文件 I/O | `Read`, `Write`, `ReadV`, `WriteV`, `ReadFixed`, `WriteFixed`, `ReadvFixed`, `WritevFixed` |
 | 文件管理 | `OpenAt`, `Close`, `Sync`, `Fallocate`, `FTruncate`, `Statx`, `RenameAt`, `UnlinkAt`, `MkdirAt`, `SymlinkAt`, `LinkAt` |
@@ -169,6 +170,25 @@ if completionErr != nil {
 `PollAddLevel` 和 `PollAddMultishotLevel` 始终返回 `ErrNotSupported`；Linux io_uring 不允许 `IORING_OP_POLL_ADD` 使用 level 标志。
 
 `Uring.Close` 提交的是针对目标文件描述符的 `IORING_OP_CLOSE` 操作，而非 ring 本身的销毁方法。
+
+### 启动后选择命令
+
+`Start` 成功后，`ring.SupportsOpcode(op)` 读取缓存的探测结果。`QueryOpcodes` 返回数量和标志掩码。下面两种命令都能查询 TCP 套接字 `fd` 的未读字节数。若要使用宽命令，提交前需同时检查槽位宽度和 opcode 支持情况。
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+返回 `nil` 表示请求已入队。请从匹配的 CQE 读取字节数或错误。命令失败不会改变启动时的探测结果。
+
+有些选项复用现有的 opcode。请分别确认内核是否支持[套接字注册缓冲区](agents/recipes/buffers.md#registered-socket-buffers)、[以立即数指定超时时间](agents/recipes/lifecycle.md#timers-and-linked-deadlines)和 [`RegisterBufRingWithMinLeft`](agents/recipes/buffers.md#incremental-receive)。
 
 ## 上下文传递
 
@@ -245,11 +265,11 @@ for i := range n {
 
 ## 缓冲区供给
 
-`uring` 提供三类常用缓冲区路径：注册缓冲区在 ring 启动时固定并用于固定缓冲区文件 I/O；提供缓冲区环让内核选择接收缓冲区，并在 CQE 中返回缓冲区 ID；捆绑接收按发布顺序消耗缓冲区，回收后该顺序可能不同于 ID 的数值顺序。`Uring.BundleIterator` 保留实际顺序；独立的 `NewBundleIterator` 要求按环大小取模后连续的 ID 顺序发布。
+`uring` 提供三类常用缓冲区路径：`Start` 注册的固定缓冲区可用于文件 I/O，在支持的内核上也可用于套接字 I/O；提供缓冲区环让内核选择接收缓冲区，并在 CQE 中返回缓冲区 ID；捆绑接收按发布顺序消耗缓冲区，回收后该顺序可能不同于 ID 的数值顺序。`Uring.BundleIterator` 保留实际顺序；独立的 `NewBundleIterator` 要求按环大小取模后连续的 ID 顺序发布。
 
 - 通过 `ReadBufferSize` 与 `ReadBufferNum` 配置固定尺寸的提供缓冲区
 - 通过 `MultiSizeBuffer` 启用多尺寸缓冲区组
-- 通过 `LockedBufferMem`、`RegisteredBuffer`、`ReadFixed` 与 `WriteFixed` 使用注册固定缓冲区
+- 通过 `LockedBufferMem` 和 `RegisteredBuffer` 使用注册缓冲区，供 `ReadFixed`、`WriteFixed`、`ReceiveFixedFD` 和 `SendFixedFD` 使用
 
 多数场景下，直接使用配置辅助函数即可：
 
@@ -301,6 +321,8 @@ if err := bufRing.Advance(entries); err != nil {
 pool := uring.NewContextPools(entries)
 receiver := uring.NewIncrementalReceiver(ring, pool, groupID, bufSize, backing, entries)
 ```
+
+若内核支持，可将注册调用替换为 `ring.RegisterBufRingWithMinLeft(entries, groupID, uring.IOU_PBUF_RING_INC, 64)`，让内核在剩余空间不足 64 字节时结束对该缓冲区的使用。恰好剩余 64 字节时仍可继续接收。
 
 `BufferRing.Add` 暂存条目；`BufferRing.Advance` 发布条目并将所有权转移给内核。保持 `backing` 可达。按 CQ 顺序串行处理此 receiver 的 CQE，每条仅处理一次；receiver 为每个缓冲区 ID 独立维护偏移量。
 
@@ -501,6 +523,8 @@ ring.PutExtSQE(ext)
 ### 截止时间组合
 
 独立定时器若只需等待时间届满，使用 `ring.Timeout(ctx, d, uring.WithCount(0))`。默认计数为一，因此其他请求的完成可能使定时器提前结束，结果为零。定时器到期时，结果为 `-ETIME`。 [定时器与关联超时](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
+
+若内核支持以纳秒立即数指定超时时间，可调用 `ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))`。这只改变时长的编码方式，到期结果不变。
 
 `LinkTimeout` 为前一个带 `IOSQE_IO_LINK` 的 SQE 设置期限。在已启动且只有一个所有者的 ring 上，先检查容量，再连续提交两个 SQE，其间不插入其他提交或 `Wait`。下面的返回值记录调用方还需回收多少个请求的完成事件。传入非空的接收缓冲区，并在回收接收 CQE 前保持其地址稳定。为每组尚未完成的接收和定时器分配不同的 `pairID`。处理完两者的 CQE 以及引用该组的所有控制请求的 CQE 后，才能复用这个 ID。
 

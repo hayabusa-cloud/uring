@@ -109,6 +109,7 @@ func (v SQEView) RawFD() int32 {
 //   - For read/write: file offset
 //   - For accept: sockaddr length pointer
 //   - For timeout: completion count, or repeat count for multishot
+//   - For timeout update: new timespec pointer or immediate nanoseconds
 //   - For socket: socket type
 //
 //go:nosplit
@@ -116,11 +117,12 @@ func (v SQEView) Off() uint64 {
 	return v.sqe.off
 }
 
-// Addr returns the address/pointer field.
+// Addr returns the raw SQE addr field.
 // Interpretation depends on the operation:
 //   - For read/write: buffer address
 //   - For accept: sockaddr pointer
-//   - For timeout: timespec pointer
+//   - For timeout or linked timeout: timespec pointer or immediate nanoseconds
+//   - For timeout update or removal: target user_data
 //
 //go:nosplit
 func (v SQEView) Addr() uint64 {

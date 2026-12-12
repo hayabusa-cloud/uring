@@ -9,6 +9,10 @@
 // copies CQEs, and carries submission context through `user_data`. The caller
 // drives the ring and routes each completion to its owner.
 //
+// After [Uring.Start], [Uring.SupportsOpcode] reads the cached kernel probe.
+// Check the ring layout, operation flags and target separately. For example,
+// support for SEND alone does not establish support for [Uring.SendFixedFD].
+//
 // A typical caller starts the ring, submits an operation, and then treats the
 // completion queue as the source of truth for kernel results. This example has
 // one outstanding read and uses [iox.Backoff] when no completion is available.
@@ -318,6 +322,7 @@
 // Socket operations:
 //   - [Uring.Bind], [Uring.Listen], [Uring.Accept], [Uring.AcceptDirect], [Uring.Connect], [Uring.Shutdown]
 //   - [Uring.Receive], [Uring.Send], [Uring.RecvMsg], [Uring.SendMsg], [Uring.SendMsgHeader]
+//   - [Uring.ReceiveFixedFD], [Uring.SendFixedFD] for registered socket buffers
 //   - [Uring.ReceiveBundle], [Uring.ReceiveZeroCopy]
 //   - [Uring.Multicast], [Uring.MulticastZeroCopy]
 //   - Raw multishot submits: [Uring.SubmitAcceptMultishot], [Uring.SubmitAcceptDirectMultishot], [Uring.SubmitReceiveMultishot], [Uring.SubmitReceiveBundleMultishot]
@@ -346,7 +351,7 @@
 //
 // Registration:
 //   - Files: [Uring.RegisterFiles], [Uring.RegisterFilesSparse], [Uring.RegisterFilesUpdate], [Uring.UnregisterFiles], [Uring.RegisteredFileCount]
-//   - Buffers: [Uring.RegisterBufRingMMAP], [Uring.RegisterBufRingIncremental], [Uring.RegisterBufRingWithFlags], [BufferRing.Add], [BufferRing.Advance], [Uring.RegisteredBuffer], [Uring.RegisteredBufferCount]
+//   - Buffers: [Uring.RegisterBufRingMMAP], [Uring.RegisterBufRingIncremental], [Uring.RegisterBufRingWithFlags], [Uring.RegisterBufRingWithMinLeft], [BufferRing.Add], [BufferRing.Advance], [Uring.RegisteredBuffer], [Uring.RegisteredBufferCount]
 //   - Buffer cloning: [Uring.CloneBuffers], [Uring.CloneBuffersFromRegistered]
 //   - Memory: [Uring.RegisterMemRegion]
 //   - NAPI: [Uring.RegisterNAPI], [Uring.UnregisterNAPI], [Uring.NAPIAddStaticID], [Uring.NAPIDelStaticID]
@@ -357,7 +362,7 @@
 //   - [Uring.ExtSQE], [Uring.PutExtSQE], [Uring.IndirectSQE], [Uring.PutIndirectSQE], [Uring.SubmitExtended]
 //
 // Capability queries:
-//   - [Uring.QueryOpcodes]
+//   - [Uring.SupportsOpcode], [Uring.QueryOpcodes], [Uring.QuerySCQ]
 //
 // Zero-copy receive (ZCRX):
 //   - [Uring.QueryZCRX], [Uring.RegisterZCRXIfq]
