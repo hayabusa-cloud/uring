@@ -105,6 +105,7 @@ const (
 	IORING_LINK_TIMEOUT_UPDATE
 	IORING_TIMEOUT_ETIME_SUCCESS
 	IORING_TIMEOUT_MULTISHOT
+	IORING_TIMEOUT_IMMEDIATE_ARG
 	IORING_TIMEOUT_CLOCK_MASK  = IORING_TIMEOUT_BOOTTIME | IORING_TIMEOUT_REALTIME
 	IORING_TIMEOUT_UPDATE_MASK = IORING_TIMEOUT_UPDATE | IORING_LINK_TIMEOUT_UPDATE
 )
@@ -300,7 +301,7 @@ func (ur *ioUring) recvmsg(sqeCtx SQEContext, ioprio uint16, msg *Msghdr) error 
 
 // timeout submits a timeout operation.
 func (ur *ioUring) timeout(sqeCtx SQEContext, cnt int, ts *Timespec, uflags int) error {
-	if cnt < 0 || uint64(cnt) > math.MaxUint32 {
+	if !validTimeoutCount(cnt) {
 		return ErrInvalidParam
 	}
 	slot, err := ur.reserveSubmitSlot()
@@ -316,6 +317,10 @@ func (ur *ioUring) timeout(sqeCtx SQEContext, cnt int, ts *Timespec, uflags int)
 	slot.fill6(ctx, 0, uint64(cnt), addr, 1, uint32(uflags))
 	ur.publishSubmitSlot(slot, ctx)
 	return nil
+}
+
+func validTimeoutCount(cnt int) bool {
+	return cnt >= 0 && uint64(cnt) <= math.MaxUint32
 }
 
 // timeoutUpdate updates an existing timeout.

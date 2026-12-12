@@ -772,10 +772,18 @@ func (ur *Uring) SendFD(sqeCtx SQEContext, fd iofd.FD, p []byte, options ...OpOp
 
 // Timeout submits a timer. The default one-shot timer reports zero after one
 // qualifying completion, or -ETIME on expiry. Use WithCount(0) to wait for time alone.
+// WithTimeoutFlags(IORING_TIMEOUT_IMMEDIATE_ARG) encodes d as nonnegative
+// nanoseconds on kernels supporting immediate arguments (Linux 7.1+).
 func (ur *Uring) Timeout(sqeCtx SQEContext, d time.Duration, options ...OpOptionFunc) error {
 	flags, cnt, timeoutFlags := ur.timeoutOptions(options)
 	ctx := sqeCtx.OrFlags(flags)
 	nano := d.Nanoseconds()
+	if timeoutFlags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 {
+		if nano < 0 || !validTimeoutCount(cnt) {
+			return ErrInvalidParam
+		}
+		return ur.submitPacked6(ctx.WithOp(IORING_OP_TIMEOUT), 0, uint64(cnt), uint64(nano), 1, timeoutFlags)
+	}
 	return ur.timeout(ctx, cnt, &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}, int(timeoutFlags))
 }
 
@@ -1031,6 +1039,7 @@ func (ur *Uring) TimeoutRemove(sqeCtx SQEContext, userData uint64, options ...Op
 
 // TimeoutUpdate modifies an existing timeout request in-place.
 // This atomically updates the timeout's expiration without removing and re-adding.
+// The immediate argument option follows [Uring.Timeout] and applies to d only.
 //
 // Parameters:
 //   - sqeCtx: Context for this update operation
@@ -1041,12 +1050,18 @@ func (ur *Uring) TimeoutUpdate(sqeCtx SQEContext, userData uint64, d time.Durati
 	flags, timeoutFlags := ur.timeoutUpdateOptions(options)
 	ctx := sqeCtx.OrFlags(flags)
 	nano := d.Nanoseconds()
-	ts := &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}
-	uflags := int(timeoutFlags)
 	if absolute {
-		uflags |= IORING_TIMEOUT_ABS
+		timeoutFlags |= IORING_TIMEOUT_ABS
 	}
-	return ur.timeoutUpdate(ctx, userData, ts, uflags)
+	if timeoutFlags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 {
+		if nano < 0 {
+			return ErrInvalidParam
+		}
+		// TIMEOUT_REMOVE updates keep the target in addr and the new time in addr2.
+		return ur.submitPacked6(ctx.WithOp(IORING_OP_TIMEOUT_REMOVE), 0, uint64(nano), userData, 0, timeoutFlags|IORING_TIMEOUT_UPDATE)
+	}
+	ts := &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}
+	return ur.timeoutUpdate(ctx, userData, ts, int(timeoutFlags))
 }
 
 // AsyncCancel cancels a pending async operation matched by the user_data value
@@ -1125,10 +1140,17 @@ func (ur *Uring) SyncFileRange(sqeCtx SQEContext, offset int64, length int, sync
 // LinkTimeout submits a deadline for the preceding IOSQE_IO_LINK chain.
 // Expiry attempts cancellation; the linked operation may already have completed.
 // Caller must observe both the operation and timeout CQEs before retirement.
+// The immediate argument option follows [Uring.Timeout].
 func (ur *Uring) LinkTimeout(sqeCtx SQEContext, d time.Duration, options ...OpOptionFunc) error {
 	flags, timeoutFlags := ur.linkTimeoutOptions(options)
 	ctx := sqeCtx.OrFlags(flags)
 	nano := d.Nanoseconds()
+	if timeoutFlags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 {
+		if nano < 0 {
+			return ErrInvalidParam
+		}
+		return ur.submitPacked6(ctx.WithOp(IORING_OP_LINK_TIMEOUT), 0, 0, uint64(nano), 1, timeoutFlags)
+	}
 	return ur.linkTimeout(ctx, &Timespec{Sec: nano / int64(time.Second), Nsec: nano % int64(time.Second)}, int(timeoutFlags))
 }
 

@@ -520,6 +520,8 @@ Mantenga las raíces de punteros Go activas accesibles fuera de `UserData`. El G
 
 Para que un temporizador independiente solo termine al vencer el plazo, use `ring.Timeout(ctx, d, uring.WithCount(0))`. El contador predeterminado es uno, por lo que otra operación que se complete puede hacer que el temporizador devuelva cero antes de vencer. Al expirar, devuelve `-ETIME`. [Temporizadores y plazos enlazados](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
 
+Si el kernel admite el valor en nanosegundos directamente en la SQE, use `ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))`. Cambia la codificación de la duración y se conserva el resultado al vencer el plazo.
+
 `LinkTimeout` aplica un plazo a la SQE anterior marcada con `IOSQE_IO_LINK`. Con un ring ya iniciado y un único propietario, compruebe la capacidad y encole ambas SQE seguidas, antes de cualquier otro envío o llamada a `Wait`. El recuento devuelto indica cuántas solicitudes siguen pendientes de recogida. Use un búfer de recepción no vacío y mantenga estable su dirección hasta recibir la CQE de recepción. Asigne un `pairID` distinto a cada par pendiente. Reutilícelo después de procesar ambas CQE y las respuestas a las operaciones de control que hagan referencia al par.
 
 ```go

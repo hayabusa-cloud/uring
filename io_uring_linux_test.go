@@ -1135,6 +1135,48 @@ func TestMessageSubmitAcceptsIovecDomainEndpoints(t *testing.T) {
 	}
 }
 
+func TestImmediateTimeoutFields(t *testing.T) {
+	const target = 0x1020304050607080
+	const d = time.Second + 123
+	const bit = IORING_TIMEOUT_IMMEDIATE_ARG
+	opt := WithTimeoutFlags(bit)
+	ctx := ForFD(1)
+	ring := newWrapperSyntheticSubmitRing(t, 4)
+	for _, err := range []error{
+		ring.Timeout(ctx, -1, opt),
+		ring.Timeout(ctx, d, opt, WithCount(-1)),
+		ring.TimeoutUpdate(ctx, target, -1, false, opt),
+		ring.LinkTimeout(ctx, -1, opt),
+	} {
+		if !errors.Is(err, ErrInvalidParam) || ring.sqCount() != 0 {
+			t.Fatalf("invalid timer: err=%v queued=%d", err, ring.sqCount())
+		}
+	}
+	for i := range uint32(3) {
+		e := ring.sq.sqeAt(i)
+		*e = ioUringSqe{off: 9, addr: 9, bufIndex: 9, spliceFdIn: 9, pad: [2]uint64{9, 9}}
+	}
+	if err := ring.Timeout(ctx, d, opt, WithCount(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.LinkTimeout(ctx, d, opt); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.TimeoutUpdate(ctx, target, d, true, opt); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []ioUringSqe{
+		{opcode: IORING_OP_TIMEOUT, addr: uint64(d), off: 2, len: 1, uflags: bit},
+		{opcode: IORING_OP_LINK_TIMEOUT, addr: uint64(d), len: 1, uflags: bit},
+		{opcode: IORING_OP_TIMEOUT_REMOVE, addr: target, off: uint64(d), uflags: bit | IORING_TIMEOUT_UPDATE | IORING_TIMEOUT_ABS},
+	} {
+		want.fd, want.userData = ctx.FD(), ctx.WithOp(want.opcode).Raw()
+		if got := *ring.sq.sqeAt(uint32(i)); got != want {
+			t.Fatalf("slot %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
+
 func TestTimeoutCountDomain(t *testing.T) {
 	maxCount := uint64(^uint32(0))
 	valid := []int{0}

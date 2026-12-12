@@ -520,6 +520,8 @@ On maintient les racines de pointeurs Go actives accessibles en dehors de `UserD
 
 Pour attendre uniquement l’expiration d’un temporisateur indépendant, utilisez `ring.Timeout(ctx, d, uring.WithCount(0))`. Par défaut, le compteur vaut un. L’achèvement d’une autre opération peut donc terminer le temporisateur avec un résultat nul avant l’échéance. À l’expiration, le résultat vaut `-ETIME`. [Temporisateurs et échéances liées](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
 
+Si le noyau accepte la durée en nanosecondes directement dans la SQE, utilisez `ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))`. Seul le codage de la durée change. Le résultat à l’expiration reste identique.
+
 `LinkTimeout` fixe une échéance pour la SQE précédente marquée `IOSQE_IO_LINK`. Sur un ring démarré et géré par un seul propriétaire, vérifiez la capacité puis soumettez les deux SQE à la suite, avant toute autre soumission ou tout appel à `Wait`. Le nombre renvoyé ci-dessous indique combien de requêtes restent à traiter en complétion. Utilisez un tampon de réception non vide et gardez son adresse stable jusqu’à la CQE de réception. Attribuez un `pairID` distinct à chaque paire en cours. Réutilisez-le après avoir traité les deux CQE et les réponses aux opérations de contrôle qui désignent cette paire.
 
 ```go

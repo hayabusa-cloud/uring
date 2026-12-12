@@ -1827,24 +1827,25 @@ func (ur *ioUring) resizeRings(newSQSize, newCQSize uint32) error {
 		}
 		keep := &ur.submit.keepAlive[newIndex]
 		*keep = oldKeepAlive[oldIndex]
-		// Iovec slices and ext pointers retain their original backing. Inline
-		// timespecs have only integer SQE addresses, so rebase those addresses.
-		oldAddr := uint64(uintptr(unsafe.Pointer(&oldKeepAlive[oldIndex].timespec)))
-		newAddr := uint64(uintptr(unsafe.Pointer(&keep.timespec)))
+		// Only pointers to slot-owned timespecs move. Immediate nanoseconds
+		// can have the same bits as the old address.
+		var arg *uint64
 		switch sqe.opcode {
 		case IORING_OP_TIMEOUT, IORING_OP_LINK_TIMEOUT:
-			if sqe.addr != oldAddr {
-				continue
-			}
-			sqe.addr = newAddr
+			arg = &sqe.addr
 		case IORING_OP_TIMEOUT_REMOVE:
-			if sqe.uflags&IORING_TIMEOUT_UPDATE_MASK == 0 || sqe.off != oldAddr {
+			if sqe.uflags&IORING_TIMEOUT_UPDATE_MASK == 0 {
 				continue
 			}
-			sqe.off = newAddr
+			arg = &sqe.off
 		default:
 			continue
 		}
+		oldAddr := uint64(uintptr(unsafe.Pointer(&oldKeepAlive[oldIndex].timespec)))
+		if sqe.uflags&IORING_TIMEOUT_IMMEDIATE_ARG != 0 || *arg != oldAddr {
+			continue
+		}
+		*arg = uint64(uintptr(unsafe.Pointer(&keep.timespec)))
 		ctx := SQEContextFromRaw(sqe.userData)
 		switch ctx.Mode() {
 		case CtxModeIndirect:

@@ -215,6 +215,8 @@ func WithWriteBufferSize(n int) OpOptionFunc {
 // WithTimeoutFlags replaces the timeout flags. A timer accepts at most one
 // clock selector (IORING_TIMEOUT_BOOTTIME or IORING_TIMEOUT_REALTIME).
 // IORING_TIMEOUT_MULTISHOT requires a relative interval.
+// IORING_TIMEOUT_IMMEDIATE_ARG encodes a nonnegative duration directly in the
+// SQE for Timeout, LinkTimeout and TimeoutUpdate on supporting kernels.
 func WithTimeoutFlags(flags uint32) OpOptionFunc {
 	return func(opt *OpOption) {
 		opt.TimeoutFlags = flags

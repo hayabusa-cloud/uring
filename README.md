@@ -520,6 +520,8 @@ Keep live Go pointer roots reachable outside `UserData`. The GC does not trace t
 
 For a standalone timer that waits for time alone, use `ring.Timeout(ctx, d, uring.WithCount(0))`. The default count is one, so another completion can finish the timer with result zero before it expires. Clock expiry reports `-ETIME`. [Timers and linked deadlines](./agents/recipes/lifecycle.md#timers-and-linked-deadlines)
 
+On kernels supporting inline nanoseconds, use `ring.Timeout(ctx, d, uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG), uring.WithCount(0))`. This changes how the duration is encoded. It keeps the same expiry result.
+
 `LinkTimeout` applies to the preceding SQE marked `IOSQE_IO_LINK`. On a started ring with a single owner, check capacity and queue the two SQEs together before any other submission or `Wait`. The return count below records how many requests the caller must still reap. Use a nonempty receive buffer and keep its address stable until the receive CQE. Assign a distinct `pairID` to each live pair. Reuse it after handling both completions and any control replies that refer to the pair.
 
 ```go

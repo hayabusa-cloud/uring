@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"code.hybscloud.com/uring"
 	"code.hybscloud.com/zcall"
@@ -75,4 +76,65 @@ func TestSupportsOpcodeCommandTargets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImmediateTimeout(t *testing.T) {
+	ring := newTestRing(t)
+	timer := uring.PackDirect(uring.IORING_OP_TIMEOUT, 0, 1, 0)
+	immediate := uring.WithTimeoutFlags(uring.IORING_TIMEOUT_IMMEDIATE_ARG)
+	if err := ring.Timeout(timer, time.Millisecond, immediate, uring.WithCount(0)); err != nil {
+		t.Fatal(err)
+	}
+	first := waitForCQEs(t, ring, 1)[0]
+	if first.Context() != timer || first.HasMore() {
+		t.Fatalf("unexpected timer completion: %+v", first)
+	}
+	if first.Res == -int32(zcall.EINVAL) {
+		// TIMEOUT itself is available even when the immediate flag is rejected.
+		if err := ring.Timeout(timer, time.Millisecond, uring.WithCount(0)); err != nil {
+			t.Fatal(err)
+		}
+		requireTerminalResults(t, ring, map[uring.SQEContext]int32{timer: -int32(zcall.ETIME)})
+		t.Skip("kernel rejected the immediate argument")
+	}
+	if first.Res != -int32(zcall.ETIME) {
+		t.Fatalf("immediate expiry: %+v", first)
+	}
+	if err := ring.Timeout(timer, time.Millisecond, immediate, uring.WithTimeoutMultishot(), uring.WithCount(2)); err != nil {
+		t.Fatal(err)
+	}
+	for i, cqe := range waitForCQEs(t, ring, 2) {
+		if cqe.Context() != timer || cqe.Res != -int32(zcall.ETIME) || cqe.HasMore() != (i == 0) {
+			t.Fatalf("periodic expiry %d: %+v", i, cqe)
+		}
+	}
+	update := uring.PackDirect(uring.IORING_OP_TIMEOUT_REMOVE, 0, 2, 0)
+	for _, absolute := range []bool{false, true} {
+		if err := ring.Timeout(timer, time.Hour, uring.WithCount(0), uring.WithTimeoutRealTime()); err != nil {
+			t.Fatal(err)
+		}
+		d := time.Millisecond
+		if absolute {
+			d = time.Duration(time.Now().UnixNano())
+		}
+		if err := ring.TimeoutUpdate(update, timer.Raw(), d, absolute, immediate); err != nil {
+			t.Fatal(err)
+		}
+		requireTerminalResults(t, ring, map[uring.SQEContext]int32{timer: -int32(zcall.ETIME), update: 0})
+	}
+
+	fds, err := newUnixSocketPairForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeTestFds(fds)
+	recv := uring.PackDirect(uring.IORING_OP_RECV, uring.IOSQE_IO_LINK, 3, int32(fds[0]))
+	link := uring.PackDirect(uring.IORING_OP_LINK_TIMEOUT, 0, 4, 0)
+	if err := ring.ReceiveFD(recv, fds[0], ring.RegisteredBuffer(0)[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.LinkTimeout(link, time.Millisecond, immediate); err != nil {
+		t.Fatal(err)
+	}
+	requireTerminalResults(t, ring, map[uring.SQEContext]int32{recv: -int32(zcall.ECANCELED), link: -int32(zcall.ETIME)})
 }

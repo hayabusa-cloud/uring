@@ -52,11 +52,15 @@ These easily confused mappings retain their opcode-specific meanings. All other 
 
 | Opcode | Required assignments | Required zeros |
 |--------|----------------------|----------------|
+| TIMEOUT, LINK_TIMEOUT | `addr` holds the timer argument, `len=1`. TIMEOUT uses `off` for the count. | LINK_TIMEOUT `off` |
+| TIMEOUT_REMOVE with UPDATE | `addr` holds the target ID, `addr2` ([Off](../../sqe_view_unix.go#L116)) holds the new timer argument | `len` |
 | WAITID | `len=idtype`, `fd=id`, `file_index=options`, `addr2=infop` | `addr`, `buf_index`, `addr3`, `waitid_flags` |
 | FUTEX_WAITV | `addr=vector`, `len=count` | `fd`, `buf_index`, `file_index`, `addr2`, `futex_flags`, `addr3` |
 | FILES_UPDATE | `fd=-1`, `off=offset`, `addr=fds`, `len=count` | `rw_flags`, `splice_fd_in` |
 | RECV_ZC | `fd=socket`, `ioprio=receive flags`, `len=length`, `zcrx_ifq_idx=queue` | `addr`, `addr2`, `addr3`, `msg_flags` |
 | READ_MULTISHOT | `fd`, `off`, selected `buf_index`; set buffer selection | `addr`, `len` |
+
+Read the [timer flags](../../sqe_view_unix.go#L154) before interpreting the argument. With `IORING_TIMEOUT_IMMEDIATE_ARG` it holds nanoseconds. Otherwise it points to a timespec. [Timer options](../recipes/lifecycle.md#timers-and-linked-deadlines)
 
 WAITID accepts `P_ALL`, `P_PID`, `P_PGID`, or `P_PIDFD`. IDs fit signed 32-bit: PID is positive; PGID/PIDFD are nonnegative; P_ALL ignores the ID. Options require at least one of `WEXITED`, `WSTOPPED`, `WCONTINUED` and only supported wait bits. RECV_ZC length/queue are unsigned 32-bit; receive flags require multishot, optionally poll-first.
 
@@ -74,7 +78,7 @@ Choose the command representation once after startup. The opcode below also iden
 | `UringCmdInline` | 128 | `IORING_OP_URING_CMD` | Copy up to 80 bytes into the SQE |
 | `UringCmd128` | 128 | `IORING_OP_URING_CMD128` | Copy up to 80 bytes into the SQE |
 
-In the [TCP example](../../README.md#choosing-a-command-after-startup), `SIOCINQ` needs no data. Inspect the matched CQE for the unread byte count or error. A pipe can reject the same command without changing the probe. [Command tests](../../optional_features_linux_test.go#L19)
+In the [TCP example](../../README.md#choosing-a-command-after-startup), `SIOCINQ` needs no data. Inspect the matched CQE for the unread byte count or error. A pipe can reject the same command without changing the probe. [Command tests](../../optional_features_linux_test.go#L20)
 
 Version strings alone establish no usable capability. ZCRX control/query records and receive-page sizing depend on the actual kernel feature result and wrapper path.
 
@@ -82,9 +86,11 @@ Version strings alone establish no usable capability. ZCRX control/query records
 
 For live resize, leave `MultiIssuers` and `HybridPolling` at their default `false` values. This enables `IORING_SETUP_DEFER_TASKRUN`, which `ResizeRings` requires. [Ring setup](../../interface_linux.go#L162-L183) · [Resize requirements](https://github.com/axboe/liburing/blob/liburing-2.13/man/io_uring_resize_rings.3#L50-L55)
 
-Call `ResizeRings(sq, cq)` from the OS thread that called `Start`. Serialize resize with submission, waits and `Stop`. Resolve any CQ overflow first. Zero `sq` keeps the current SQ size. Zero `cq` requests twice the resulting SQ size. Linux rounds nonzero sizes up to powers of two within kernel limits. On success, read the capacities from `Features.SQEntries` and `Features.CQEntries`. Context pools keep their original capacities. [ResizeRings](../../interface_linux.go#L1571)
+Call `ResizeRings(sq, cq)` from the OS thread that called `Start`. Serialize resize with submission, waits and `Stop`. Resolve any CQ overflow first. Zero `sq` keeps the current SQ size. Zero `cq` requests twice the resulting SQ size. Linux rounds nonzero sizes up to powers of two within kernel limits. On success, read the capacities from `Features.SQEntries` and `Features.CQEntries`. Context pools keep their original capacities. [ResizeRings](../../interface_linux.go#L1593)
 
 A successful resize preserves queued submissions and unread completions, including their entry widths and request identities, even when SQ capacity changes in either layout. [Queued submissions](../../resize_linux_test.go#L55) · [Unread completions](../../resize_completion_linux_test.go)
+
+When a slot moves, resize updates [pointers to its timespec](../../resize_internal_linux_test.go#L65) in the SQE and retained context. [Immediate nanoseconds](../../resize_internal_linux_test.go#L172) and update target IDs stay unchanged.
 
 A size rejection leaves the original ring usable. If the effective CQ is smaller than the SQ, `uring.ErrInvalidParam` means the requested sizes must change. If the sizes are valid but either queue holds more entries than will fit, `zcall.EOVERFLOW` means the caller can retry after driving submissions, reaping completions or requesting more space. [Rejected shrink and retry](../../resize_linux_test.go#L178)
 

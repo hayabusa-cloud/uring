@@ -168,3 +168,48 @@ func TestResizeRingsPendingStorage(t *testing.T) {
 		t.Fatalf("missing completions: %v", want)
 	}
 }
+
+func TestResizeRingsPendingImmediateTimeouts(t *testing.T) {
+	// Keep the ring disabled. Relocation must preserve the encoded values
+	// even on kernels that cannot execute immediate timers.
+	ring, err := New(testMinimalBufferOptions, func(o *Options) { o.MultiIssuers = false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ring.Stop()
+	ind, ext := ring.IndirectSQE(), ring.ExtSQE()
+	defer ring.PutIndirectSQE(ind)
+	defer ring.PutExtSQE(ext)
+
+	// Give each duration the same bits as the slot's original timespec address.
+	duration := func(i int) time.Duration {
+		return time.Duration(uintptr(unsafe.Pointer(&ring.submit.keepAlive[i].timespec)))
+	}
+	timer, update, link := duration(0), duration(1), duration(3)
+	immediate := WithTimeoutFlags(IORING_TIMEOUT_IMMEDIATE_ARG)
+	ctx := PackIndirect(ind)
+	if err := ring.Timeout(ctx, timer, immediate, WithCount(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.TimeoutUpdate(PackExtended(ext), ctx.Raw(), update, false, immediate); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.Nop(PackDirect(IORING_OP_NOP, IOSQE_IO_LINK, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.LinkTimeout(ForFD(0), link, immediate); err != nil {
+		t.Fatal(err)
+	}
+	if err := ring.ResizeRings(2*uint32(ring.Features.SQEntries), 0); err != nil {
+		t.Fatal(err)
+	}
+	if ring.sq.sqeAt(0).addr != uint64(timer) || ind.addr != uint64(timer) {
+		t.Error("resize changed immediate timeout")
+	}
+	if ring.sq.sqeAt(1).off != uint64(update) || ext.SQE.off != uint64(update) {
+		t.Error("resize changed immediate timeout update")
+	}
+	if ring.sq.sqeAt(3).addr != uint64(link) {
+		t.Error("resize changed immediate linked timeout")
+	}
+}
