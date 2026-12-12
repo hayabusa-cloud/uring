@@ -173,7 +173,7 @@ Operations:
 
 ### Choosing a command after startup
 
-After `Start`, `ring.SupportsOpcode(op)` reads the cached probe. `QueryOpcodes` reports counts and flag masks. For a TCP socket `fd`, either command below can query the number of unread bytes. If you want the wide form, check both the slot width and the opcode before submitting.
+After `Start`, `ring.SupportsOpcode(op)` reads the cached probe. `QueryOpcodes` reports upper bounds and flag masks. An opcode below the bound can still be unsupported. For a TCP socket `fd`, either command below can query the number of unread bytes. If you want the wide form, check both the slot width and the opcode before submitting.
 
 ```go
 useWide := wantWide && ring.Features.SQEBytes == 128 &&

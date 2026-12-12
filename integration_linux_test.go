@@ -44,12 +44,12 @@ func logRingDiagnostics(t *testing.T, label string, ring *uring.Uring) {
 		t.Logf("%s: QueryOpcodes unavailable: %v", label, err)
 		return
 	}
+	if info.ResultSize < uint32(unsafe.Offsetof(info.ResultSize)) {
+		t.Logf("%s: short opcode query (%d bytes)", label, info.ResultSize)
+		return
+	}
 	t.Logf("%s: query ringSetupFlags=0x%x featureFlags=0x%x registerOps=%d requestOps=%d",
-		label,
-		info.RingSetupFlags,
-		info.FeatureFlags,
-		info.NrRegisterOpcodes,
-		info.NrRequestOpcodes,
+		label, info.RingSetupFlags, info.FeatureFlags, info.NrRegisterOpcodes, info.NrRequestOpcodes,
 	)
 }
 
@@ -1039,37 +1039,37 @@ func TestRegisterBufRingRejectsInvalidEntries(t *testing.T) {
 	}
 }
 
-// TestQueryOpcodes tests the baseline io_uring opcode query interface.
-// This allows querying kernel capabilities at runtime.
 func TestQueryOpcodes(t *testing.T) {
-	ring, err := uring.New(testMinimalBufferOptions)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	mustStartRing(t, ring)
-
-	// Query supported opcodes
+	ring := newTestRing(t)
 	info, err := ring.QueryOpcodes()
 	if err != nil {
-		t.Fatalf("QueryOpcodes (Linux 6.18+ baseline): %v", err)
+		t.Fatal(err)
 	}
-	if info.ResultSize == 0 {
-		t.Fatal("QueryOpcodes result size = 0, want kernel-reported query data")
-	}
-
-	t.Logf("Query interface available:")
-	t.Logf("  NrRequestOpcodes: %d", info.NrRequestOpcodes)
-	t.Logf("  NrRegisterOpcodes: %d", info.NrRegisterOpcodes)
-	t.Logf("  FeatureFlags: 0x%x", info.FeatureFlags)
-	t.Logf("  RingSetupFlags: 0x%x", info.RingSetupFlags)
-	t.Logf("  NrQueryOpcodes: %d", info.NrQueryOpcodes)
-
-	// Verify reasonable values
-	if info.NrRequestOpcodes < 50 {
-		t.Logf("Note: NrRequestOpcodes=%d seems low", info.NrRequestOpcodes)
+	if got, want := info.ResultSize, uint32(unsafe.Offsetof(info.ResultSize)); got != want {
+		t.Fatalf("QueryOpcodes returned %d bytes, want %d", got, want)
 	}
 
-	t.Log("Query interface test passed")
+	// An opcode can be in range even when the probe reports it unsupported.
+	if info.NrRequestOpcodes <= uint32(uring.IORING_OP_URING_CMD) {
+		t.Errorf("request bound %d excludes IORING_OP_URING_CMD", info.NrRequestOpcodes)
+	}
+	if info.NrRegisterOpcodes <= uring.IORING_REGISTER_QUERY {
+		t.Errorf("registration bound %d excludes IORING_REGISTER_QUERY", info.NrRegisterOpcodes)
+	}
+	if info.NrQueryOpcodes <= uring.IO_URING_QUERY_OPCODES {
+		t.Errorf("query bound %d excludes IO_URING_QUERY_OPCODES", info.NrQueryOpcodes)
+	}
+
+	// Check baseline bits without restricting flags introduced by newer kernels.
+	if info.RingSetupFlags&uring.IORING_SETUP_R_DISABLED == 0 {
+		t.Errorf("setup flags %#x omit IORING_SETUP_R_DISABLED", info.RingSetupFlags)
+	}
+	if info.EnterFlags&uring.IORING_ENTER_GETEVENTS == 0 {
+		t.Errorf("enter flags %#x omit IORING_ENTER_GETEVENTS", info.EnterFlags)
+	}
+	if info.SqeFlags&uring.IOSQE_IO_LINK == 0 {
+		t.Errorf("SQE flags %#x omit IOSQE_IO_LINK", info.SqeFlags)
+	}
 }
 
 // TestRegisterFiles tests fixed file registration.

@@ -44,6 +44,21 @@ func TestSupportsOpcodeStartupSnapshot(t *testing.T) {
 	if short.opsLen != 1 || short.lastOp != full.lastOp || short.ops[0] != full.ops[0] {
 		t.Fatal("short probe did not return the first entry")
 	}
+	info, err := ring.QueryOpcodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ResultSize < uint32(unsafe.Offsetof(info.ResultSize)) {
+		t.Fatalf("short opcode query: %d bytes", info.ResultSize)
+	}
+	// The query counts opcode slots, including any unsupported entries.
+	if got, want := info.NrRequestOpcodes, uint32(full.lastOp)+1; got != want {
+		t.Fatalf("request opcode bound %d, want %d from probe", got, want)
+	}
+	if missing := uint64(ring.params.features) &^ info.FeatureFlags; missing != 0 {
+		t.Fatalf("opcode query omits setup features %#x", missing)
+	}
+
 	var want [256]bool
 	for _, entry := range full.ops[:full.opsLen] {
 		want[entry.op] = entry.flags&IO_URING_OP_SUPPORTED != 0

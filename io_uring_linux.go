@@ -1262,7 +1262,7 @@ const (
 
 // Query operation types for IORING_REGISTER_QUERY.
 const (
-	IO_URING_QUERY_OPCODES = 0 // Query supported opcodes
+	IO_URING_QUERY_OPCODES = 0 // Query opcode bounds and flag masks
 	IO_URING_QUERY_ZCRX    = 1 // Query ZCRX capabilities
 	IO_URING_QUERY_SCQ     = 2 // Query SQ/CQ ring info
 )
@@ -1278,8 +1278,8 @@ type QueryHdr struct {
 	_         [3]uint32
 }
 
-// QueryOpcode returns information about supported io_uring operations.
-// Fields before ResultSize match struct io_uring_query_opcode in Linux.
+// QueryOpcode holds the bounds and masks from Linux's io_uring_query_opcode.
+// Read a field only if ResultSize covers it through its last byte.
 type QueryOpcode struct {
 	NrRequestOpcodes  uint32 // Upper bound (exclusive) for request opcodes
 	NrRegisterOpcodes uint32 // Upper bound (exclusive) for registration opcodes
@@ -1287,7 +1287,7 @@ type QueryOpcode struct {
 	RingSetupFlags    uint64 // Bitmask of IORING_SETUP_* flags
 	EnterFlags        uint64 // Bitmask of IORING_ENTER_* flags
 	SqeFlags          uint64 // Bitmask of IOSQE_* flags
-	NrQueryOpcodes    uint32 // Number of available query opcodes
+	NrQueryOpcodes    uint32 // Upper bound (exclusive) for query opcodes
 	_                 uint32
 	ResultSize        uint32 // Number of query-data bytes returned by the kernel
 }
@@ -1595,8 +1595,8 @@ func (ur *ioUring) zcrxCtrl(ctrl *ZCRXCtrl) error {
 // Query Interface Methods (Linux 6.18+)
 // ========================================
 
-// query performs a query operation on the io_uring ring.
-// This can be used to query supported opcodes, ZCRX capabilities, or ring info.
+// query checks both the registration syscall and the individual query.
+// Linux can reject a query in hdr.Result even when the syscall succeeds.
 func (ur *ioUring) query(hdr *QueryHdr) error {
 	_, errno := zcall.IoUringRegister(uintptr(ur.ringFd), IORING_REGISTER_QUERY, unsafe.Pointer(hdr), 0)
 	if errno != 0 {
@@ -1605,8 +1605,8 @@ func (ur *ioUring) query(hdr *QueryHdr) error {
 	return CompletionError(hdr.Result)
 }
 
-// queryOpcodes queries the kernel for supported io_uring operations.
-// Returns a QueryOpcode structure with information about supported operations.
+// queryOpcodes requests the Linux io_uring_query_opcode record.
+// ResultSize belongs to Go and lies outside the kernel's output buffer.
 func (ur *ioUring) queryOpcodes() (*QueryOpcode, error) {
 	result := &QueryOpcode{}
 	hdr := QueryHdr{
