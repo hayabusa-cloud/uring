@@ -1136,6 +1136,9 @@ func TestBufferRingsRegisterGroupsCoversEnabledTiers(t *testing.T) {
 			if rings.rings[0] == nil {
 				t.Fatal("rings[0] = nil")
 			}
+			if page := uintptr(os.Getpagesize()); uintptr(unsafe.Pointer(rings.rings[0]))%page != 0 {
+				t.Fatalf("buffer ring %p is not aligned to a %d-byte page", rings.rings[0], page)
+			}
 			if rings.gids[0] != 13+tt.tier {
 				t.Fatalf("gid = %d, want %d", rings.gids[0], 13+tt.tier)
 			}
