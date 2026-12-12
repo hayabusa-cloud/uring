@@ -127,6 +127,7 @@ if completionErr != nil {
 | 类型                    | 作用                               |
 |-----------------------|----------------------------------|
 | `Uring`               | Ring 的初始化、提交、完成回收及操作方法           |
+| `Features` | 已映射的 SQE 宽度和队列容量。用 `Uring.SupportsOpcode` 查询内核对单个 opcode 的支持。 |
 | `Options`             | Ring 条目数、注册缓冲区预算、缓冲区组配置及完成事件可见性  |
 | `SQEContext`          | 存储于 `user_data` 的紧凑提交上下文 |
 | `CQEView`             | 已复制完成描述符，提供解码访问器；模式相关目标仍为借用 |
@@ -169,6 +170,23 @@ if completionErr != nil {
 `PollAddLevel` 和 `PollAddMultishotLevel` 始终返回 `ErrNotSupported`；Linux io_uring 不允许 `IORING_OP_POLL_ADD` 使用 level 标志。
 
 `Uring.Close` 提交的是针对目标文件描述符的 `IORING_OP_CLOSE` 操作，而非 ring 本身的销毁方法。
+
+### 启动后选择命令
+
+`Start` 成功后，`ring.SupportsOpcode(op)` 读取缓存的探测结果。`QueryOpcodes` 返回数量和标志掩码。下面两种命令都能查询 TCP 套接字 `fd` 的未读字节数。若要使用宽命令，提交前需同时检查槽位宽度和 opcode 支持情况。
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+返回 `nil` 表示请求已入队。请从匹配的 CQE 读取字节数或错误。命令失败不会改变启动时的探测结果。
 
 ## 上下文传递
 

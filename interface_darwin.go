@@ -993,6 +993,9 @@ func (ur *Uring) RegisterBufRingWithFlags(entries int, groupID uint16, flags uin
 	return nil, ErrNotSupported
 }
 
+// SupportsOpcode always returns false because Darwin has no Linux opcode probe.
+func (ur *Uring) SupportsOpcode(op uint8) bool { return false }
+
 // QueryOpcodes reports that io_uring opcode queries are unavailable on Darwin.
 func (ur *Uring) QueryOpcodes() (*QueryOpcode, error) {
 	return nil, ErrNotSupported

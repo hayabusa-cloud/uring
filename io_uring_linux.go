@@ -1287,8 +1287,8 @@ type QueryHdr struct {
 // QueryOpcode returns information about supported io_uring operations.
 // Fields before ResultSize match struct io_uring_query_opcode in Linux.
 type QueryOpcode struct {
-	NrRequestOpcodes  uint32 // Number of supported IORING_OP_* opcodes
-	NrRegisterOpcodes uint32 // Number of supported IORING_REGISTER_* opcodes
+	NrRequestOpcodes  uint32 // Upper bound (exclusive) for request opcodes
+	NrRegisterOpcodes uint32 // Upper bound (exclusive) for registration opcodes
 	FeatureFlags      uint64 // Raw kernel feature bitmask returned by IORING_REGISTER_QUERY
 	RingSetupFlags    uint64 // Bitmask of IORING_SETUP_* flags
 	EnterFlags        uint64 // Bitmask of IORING_ENTER_* flags

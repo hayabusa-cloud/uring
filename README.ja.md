@@ -127,6 +127,7 @@ if completionErr != nil {
 | 型                     | 役割                                              |
 |-----------------------|-------------------------------------------------|
 | `Uring`               | リングの初期化・発行・完了回収と操作メソッド                          |
+| `Features` | マッピングされた SQE の幅とキューの容量。カーネルの opcode 対応状況は `Uring.SupportsOpcode` で確認します。 |
 | `Options`             | リングエントリ数、登録バッファ予算、buffer group スケール、完了の可視性      |
 | `SQEContext`          | `user_data` に格納する投入時のコンテキスト |
 | `CQEView`             | デコード済みアクセサを持つコピー済み完了記述子。モード依存の参照先は借用       |
@@ -169,6 +170,23 @@ if completionErr != nil {
 `PollAddLevel` と `PollAddMultishotLevel` は常に `ErrNotSupported` を返します。Linux io_uring は `IORING_OP_POLL_ADD` でレベルフラグを受け付けません。
 
 `Uring.Close` は指定したファイルディスクリプタに `IORING_OP_CLOSE` を発行します。リング自体の破棄ではありません。
+
+### 起動後のコマンド選択
+
+`Start` 後は `ring.SupportsOpcode(op)` で起動時の probe 結果を参照できます。`QueryOpcodes` は opcode 数とフラグマスクを返します。下のどちらのコマンドでも、TCP ソケット `fd` の未読バイト数を取得できます。拡張形式を使う場合は、発行前にスロット幅と opcode の対応状況を確認します。
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+戻り値が `nil` なら要求はキューに入りました。バイト数またはエラーは対応する CQE から読み取ります。コマンドが失敗しても起動時の probe 結果は変わりません。
 
 ## コンテキスト伝達
 

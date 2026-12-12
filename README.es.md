@@ -127,6 +127,7 @@ if completionErr != nil {
 | Tipo                  | Papel                                                                                                             |
 |-----------------------|-------------------------------------------------------------------------------------------------------------------|
 | `Uring`               | Inicialización del anillo, envío, recolección de completados y métodos de operación                               |
+| `Features` | Ancho de los SQE y capacidad de las colas del ring. Consulte `Uring.SupportsOpcode` para saber si el kernel admite un opcode. |
 | `Options`             | Entradas del anillo, presupuesto de búferes registrados, escala de grupos de búferes y visibilidad de completados |
 | `SQEContext` | Contexto de envío codificado en `user_data` |
 | `CQEView`             | Descriptor copiado de completado con accesores decodificados y objetivos prestados según el modo                  |
@@ -169,6 +170,23 @@ Operaciones:
 `PollAddLevel` y `PollAddMultishotLevel` siempre devuelven `ErrNotSupported`; io_uring de Linux no admite el indicador de nivel para `IORING_OP_POLL_ADD`.
 
 `Uring.Close` envía `IORING_OP_CLOSE` sobre un descriptor de archivo destino. No es un método de desmontaje del ring.
+
+### Elección del comando tras el arranque
+
+Después de `Start`, `ring.SupportsOpcode(op)` consulta el resultado del sondeo inicial. `QueryOpcodes` devuelve recuentos y máscaras de flags. Ambos comandos del ejemplo consultan los bytes sin leer en el socket TCP `fd`. Para usar el formato ampliado, compruebe el ancho de la entrada y el soporte del opcode antes del envío.
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+Si la llamada devuelve `nil`, la solicitud está en la cola. Lea el número de bytes o el error en la CQE correspondiente. Un fallo del comando no cambia el resultado del sondeo inicial.
 
 ## Transporte de contexto
 

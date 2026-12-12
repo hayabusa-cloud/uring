@@ -25,6 +25,68 @@ import (
 	"code.hybscloud.com/zcall"
 )
 
+func TestSupportsOpcodeStartupSnapshot(t *testing.T) {
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
+	ring, err := New(testMinimalBufferOptions, func(o *Options) { o.MultiIssuers = false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStartRing(t, ring)
+	raw := func(capacity uintptr) ioUringProbe {
+		var probe ioUringProbe
+		if _, errno := zcall.IoUringRegister(uintptr(ring.RingFD()), IORING_REGISTER_PROBE, unsafe.Pointer(&probe), capacity); errno != 0 {
+			t.Fatal(errno)
+		}
+		return probe
+	}
+	short, full := raw(1), raw(256)
+	if short.opsLen != 1 || short.lastOp != full.lastOp || short.ops[0] != full.ops[0] {
+		t.Fatal("short probe did not return the first entry")
+	}
+	var want [256]bool
+	for _, entry := range full.ops[:full.opsLen] {
+		want[entry.op] = entry.flags&IO_URING_OP_SUPPORTED != 0
+	}
+	check := func() {
+		t.Helper()
+		for op, supported := range want {
+			if ring.SupportsOpcode(uint8(op)) != supported {
+				t.Fatalf("opcode %d: want supported=%t", op, supported)
+			}
+		}
+	}
+	check()
+	if err := ring.Start(); !errors.Is(err, ErrExists) {
+		t.Fatalf("second Start: %v", err)
+	}
+	if err := ring.ResizeRings(64, 128); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if got := testing.AllocsPerRun(100, func() {
+		if !ring.SupportsOpcode(IORING_OP_NOP) || ring.SupportsOpcode(255) {
+			t.Fatal("unexpected probe result")
+		}
+	}); got != 0 {
+		t.Fatalf("lookup allocations = %v", got)
+	}
+}
+
+func TestStartProbeFailureClosesRing(t *testing.T) {
+	// Linux reserves -1 for registrations without a ring. Use -2 to force EBADF.
+	ring := &Uring{ioUring: &ioUring{ringFd: -2, pollerFd: -1}}
+	if err := ring.Start(); !errors.Is(err, zcall.Errno(zcall.EBADF)) {
+		t.Fatalf("Start with invalid ring fd: %v, want EBADF", err)
+	}
+	if ring.ops != nil || ring.buffersPool != nil {
+		t.Fatal("failed startup left probe or buffer state")
+	}
+	if err := ring.Start(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Start after failed probe: %v, want ErrClosed", err)
+	}
+}
+
 func TestNewIoUringRejectsEntriesOutsideSetupDomain(t *testing.T) {
 	for _, entries := range []int{-1, 0, EntriesHuge + 1} {
 		ur, err := newIoUring(entries)
@@ -1808,13 +1870,13 @@ func TestRingLayoutHelpers(t *testing.T) {
 	ur := &ioUring{
 		sq:  ioUringSq{ringSz: 64},
 		cq:  ioUringCq{ringSz: 96},
-		ops: []ioUringProbeOp{{op: IORING_OP_NOP}},
+		ops: []ioUringProbeOp{{op: IORING_OP_NOP}, {op: IORING_OP_WRITE}},
 	}
 	if got := ur.ringMapSz(); got != 96 {
 		t.Fatalf("ringMapSz() = %d, want 96", got)
 	}
-	if !ur.supportsOpcode(IORING_OP_NOP) {
-		t.Fatal("supportsOpcode did not find registered NOP")
+	if !ur.supportsOpcode(IORING_OP_NOP) || !ur.supportsOpcode(IORING_OP_WRITE) {
+		t.Fatal("supportsOpcode missed an entry in the sparse probe")
 	}
 	if ur.supportsOpcode(IORING_OP_READ) {
 		t.Fatal("supportsOpcode found unregistered READ")

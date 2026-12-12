@@ -240,9 +240,7 @@ func (ur *Uring) Start() (err error) {
 		}
 	}()
 
-	// Register probes eagerly for post-baseline capability branches. Current
-	// Linux 6.18+ startup does not derive public feature state from probe
-	// results.
+	// Cache kernel opcode support once. New has already selected the ring layout.
 	probe := ioUringProbe{}
 	err = ur.registerProbe(&probe)
 	if err != nil {
@@ -1383,9 +1381,15 @@ func (ur *Uring) RegisteredFileCount() int {
 // Query Interface
 // ========================================
 
-// QueryOpcodes queries the kernel for supported io_uring operations.
-// Returns detailed information about supported opcodes, features, and flags.
-// Requires the Linux 6.18+ baseline.
+// SupportsOpcode reports whether the startup probe found kernel support for op.
+// Call it after [Uring.Start] succeeds and before [Uring.Stop]. The ring layout,
+// operation flags and target file can impose additional requirements.
+func (ur *Uring) SupportsOpcode(op uint8) bool {
+	return ur.ioUring.supportsOpcode(op)
+}
+
+// QueryOpcodes returns opcode counts and kernel feature and flag masks.
+// Use [Uring.SupportsOpcode] to check an individual request opcode.
 func (ur *Uring) QueryOpcodes() (*QueryOpcode, error) {
 	return ur.queryOpcodes()
 }
@@ -1826,17 +1830,17 @@ func (ur *Uring) UringCmdInline(sqeCtx SQEContext, cmdOp uint32, cmdData []byte,
 	return ur.ioUring.uringCmdInline(sqeCtx.OrFlags(flags), cmdOp, cmdData, cmdFlags)
 }
 
-// Nop128 submits a 128-byte NOP operation.
-// Requires a ring created with Options.SQE128; otherwise it returns
-// ErrNotSupported.
+// Nop128 submits IORING_OP_NOP128. It returns [ErrNotSupported] before
+// submission if the ring lacks 128-byte slots or [Uring.SupportsOpcode]
+// reports that the kernel lacks this opcode.
 func (ur *Uring) Nop128(sqeCtx SQEContext, options ...OpOptionFunc) error {
 	flags := ur.operationOptions(options)
 	return ur.ioUring.nop128(sqeCtx.OrFlags(flags))
 }
 
-// UringCmd128 submits the separate IORING_OP_URING_CMD128 operation.
-// It provides up to 80 bytes of inline command data inside the SQE and requires
-// a ring created with Options.SQE128; otherwise it returns ErrNotSupported.
+// UringCmd128 submits IORING_OP_URING_CMD128 with up to 80 inline bytes.
+// It returns [ErrNotSupported] before submission unless the ring has 128-byte
+// slots and [Uring.SupportsOpcode] reports support for this opcode.
 func (ur *Uring) UringCmd128(sqeCtx SQEContext, cmdOp uint32, cmdData []byte, options ...OpOptionFunc) error {
 	flags, cmdFlags := ur.uringCmdOptions(options)
 	return ur.ioUring.uringCmd128(sqeCtx.OrFlags(flags), cmdOp, cmdData, cmdFlags)

@@ -9,6 +9,9 @@
 // copies CQEs, and carries submission context through `user_data`. The caller
 // drives the ring and routes each completion to its owner.
 //
+// After [Uring.Start], [Uring.SupportsOpcode] reads the cached kernel probe.
+// Check the ring layout, operation flags and target separately.
+//
 // A typical caller starts the ring, submits an operation, and then treats the
 // completion queue as the source of truth for kernel results. This example has
 // one outstanding read and uses [iox.Backoff] when no completion is available.
@@ -357,7 +360,7 @@
 //   - [Uring.ExtSQE], [Uring.PutExtSQE], [Uring.IndirectSQE], [Uring.PutIndirectSQE], [Uring.SubmitExtended]
 //
 // Capability queries:
-//   - [Uring.QueryOpcodes]
+//   - [Uring.SupportsOpcode], [Uring.QueryOpcodes], [Uring.QuerySCQ]
 //
 // Zero-copy receive (ZCRX):
 //   - [Uring.QueryZCRX], [Uring.RegisterZCRXIfq]

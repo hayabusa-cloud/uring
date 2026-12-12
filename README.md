@@ -127,6 +127,7 @@ if completionErr != nil {
 | Type | Role |
 |------|------|
 | `Uring` | Ring setup, submission, completion reaping, and operation methods |
+| `Features` | Mapped SQE width and queue capacities. Use `Uring.SupportsOpcode` for kernel opcode support. |
 | `Options` | Ring entries, registered-buffer budget, buffer-group scale, and completion visibility |
 | `SQEContext` | Packed submission context stored in `user_data` |
 | `CQEView` | Copied completion descriptor with decoded accessors and mode-sensitive borrowed targets |
@@ -169,6 +170,23 @@ Operations:
 `PollAddLevel` and `PollAddMultishotLevel` always return `ErrNotSupported`; Linux io_uring does not admit the level flag for `IORING_OP_POLL_ADD`.
 
 `Uring.Close` submits `IORING_OP_CLOSE` for a target file descriptor. It is not a ring teardown method.
+
+### Choosing a command after startup
+
+After `Start`, `ring.SupportsOpcode(op)` reads the cached probe. `QueryOpcodes` reports counts and flag masks. For a TCP socket `fd`, either command below can query the number of unread bytes. If you want the wide form, check both the slot width and the opcode before submitting.
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+A nil return means the request was queued. Read the byte count or error from the matching CQE. A command failure leaves the startup probe unchanged.
 
 ## Context transport
 

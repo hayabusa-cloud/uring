@@ -127,6 +127,7 @@ if completionErr != nil {
 | Type                  | Rôle                                                                                                         |
 |-----------------------|--------------------------------------------------------------------------------------------------------------|
 | `Uring`               | Initialisation du ring, soumission, récupération des complétions, et méthodes d'opération                    |
+| `Features` | Largeur des SQE et capacité des files du ring. Utilisez `Uring.SupportsOpcode` pour vérifier la prise en charge d’un opcode. |
 | `Options`             | Entrées du ring, budget de tampons enregistrés, échelle des groupes de tampons et visibilité des complétions |
 | `SQEContext` | Contexte de soumission encodé dans `user_data` |
 | `CQEView`             | Descripteur de complétion copié avec accesseurs décodés et cibles empruntées selon le mode                    |
@@ -169,6 +170,23 @@ Opérations :
 `PollAddLevel` et `PollAddMultishotLevel` renvoient toujours `ErrNotSupported` ; io_uring sous Linux n'admet pas l'indicateur de niveau pour `IORING_OP_POLL_ADD`.
 
 `Uring.Close` soumet un `IORING_OP_CLOSE` pour un descripteur de fichier cible. Il ne s'agit pas d'une méthode de destruction du ring.
+
+### Choisir une commande après le démarrage
+
+Après `Start`, `ring.SupportsOpcode(op)` consulte le résultat du sondage initial. `QueryOpcodes` renvoie des décomptes et des masques de flags. Les deux commandes ci-dessous permettent de connaître le nombre d’octets à lire sur la socket TCP `fd`. Pour utiliser le format étendu, vérifiez la largeur de l’entrée et la prise en charge de l’opcode avant la soumission.
+
+```go
+useWide := wantWide && ring.Features.SQEBytes == 128 &&
+	ring.SupportsOpcode(uring.IORING_OP_URING_CMD128)
+
+ctx := uring.ForFD(int32(fd))
+if useWide {
+	return ring.UringCmd128(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+}
+return ring.UringCmd(ctx, uring.SOCKET_URING_OP_SIOCINQ, nil)
+```
+
+Un retour `nil` indique que la demande est en file d’attente. Lisez le nombre d’octets ou l’erreur dans la CQE correspondante. Un échec de la commande ne modifie pas le résultat du sondage initial.
 
 ## Transport du contexte
 
