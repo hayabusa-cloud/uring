@@ -634,7 +634,7 @@ Leave `ChunkSize` at zero to request the system page size. An explicit size must
     - `OnData` delivers a `ZCRXBuffer` pointing into the NIC-mapped area. Call `Release` when done; successful refill publication returns the slot to the kernel. If it returns `iox.ErrWouldBlock`, retain the buffer and retry release later on the CQE path. A zero-length EOF buffer has no refill identity and releases without a refill entry. Return `false` to request a best-effort stop.
     - `OnError` delivers CQE errors. Return `false` to request a best-effort stop.
     - `OnStopped` runs once on the terminal receive CQE. A cancellation CQE may still be pending.
-4. To end the receive early, call `Stop`. Keep dispatching receive CQEs and any cancellation CQE through their respective extended handlers until `Stopped()` returns `true`.
+4. To end the receive early, call `Stop`. On `iox.ErrWouldBlock`, drive the ring and retry `Stop` if `Active()` still returns `true`. Keep dispatching receive CQEs and any cancellation CQE through their respective extended handlers until `Stopped()` returns `true`.
 5. Finish using all delivered buffers. Drain and stop the owning ring, then call `Close` to unmap both regions.
 
 ### State machine
@@ -644,7 +644,7 @@ Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 
-`Stop` reverts to `Active` if cancel submission fails. `Close` is idempotent.
+If cancellation submission fails, the receiver stays `Active` and that attempt produces no CQE. `Close` is idempotent.
 
 ### Handler contract
 

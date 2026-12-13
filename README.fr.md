@@ -634,7 +634,7 @@ Laissez `ChunkSize` à zéro pour demander la taille de page du système. Une ta
     - `OnData` livre un `ZCRXBuffer` pointant vers la zone mappée par la NIC. Appelez `Release` après traitement ; la publication réussie dans la file de remplissage restitue le slot au noyau. Si la méthode renvoie `iox.ErrWouldBlock`, conservez le tampon et réessayez la libération plus tard sur le chemin des CQE. Un tampon EOF de longueur nulle n'a pas d'identité de remplissage et se libère sans publier d'entrée. Renvoyer `false` demande un arrêt au mieux.
     - `OnError` livre les erreurs CQE. Renvoyer `false` demande un arrêt au mieux.
     - `OnStopped` s’exécute une fois lors du traitement de la dernière CQE de réception. La CQE d’annulation peut encore être en attente.
-4. Pour interrompre la réception, appelez `Stop`. Continuez à transmettre les CQE de réception et l’éventuelle CQE d’annulation à leurs gestionnaires étendus respectifs jusqu’à ce que `Stopped()` renvoie `true`.
+4. Pour interrompre la réception, appelez `Stop`. Si cet appel renvoie `iox.ErrWouldBlock`, faites progresser le ring et rappelez `Stop` si `Active()` renvoie toujours `true`. Continuez à transmettre les CQE de réception et l’éventuelle CQE d’annulation à leurs gestionnaires étendus respectifs jusqu’à ce que `Stopped()` renvoie `true`.
 5. Terminez d’utiliser tous les tampons reçus. Videz et arrêtez le ring propriétaire, puis appelez `Close` pour libérer les deux mappages.
 
 ### Machine à états
@@ -644,7 +644,7 @@ Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 
-`Stop` revient à l'état `Active` si la soumission d'annulation échoue. `Close` est idempotent.
+Si la soumission de l’annulation échoue, le récepteur reste dans l’état `Active` et cette tentative ne produit aucune CQE. `Close` est idempotent.
 
 ### Contrat du gestionnaire
 

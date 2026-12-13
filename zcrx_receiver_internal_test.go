@@ -1072,6 +1072,42 @@ func TestNewZCRXReceiverPreservesQueryError(t *testing.T) {
 	}
 }
 
+// Fill the only SQ slot with the receive, then let the kernel consume it
+// after the first cancellation attempt. No cancellation CQE is due yet.
+func blockedZCRXStop(t *testing.T, h ZCRXHandler) (*ZCRXReceiver, uint64) {
+	t.Helper()
+	ring := newWrapperSyntheticSubmitRing(t, 1)
+	r := &ZCRXReceiver{ring: ring, pool: NewContextPools(1)}
+	if err := r.Start(42, h); err != nil {
+		t.Fatal(err)
+	}
+	receive := ring.sq.sqeAt(0).userData
+	if err := r.Stop(); !errors.Is(err, iox.ErrWouldBlock) {
+		t.Fatalf("Stop on full SQ = %v, want ErrWouldBlock", err)
+	}
+	if !r.Active() || r.cancel.pending.Load() || r.pool.ExtendedAvailable() != 0 || ring.sqCount() != 1 {
+		t.Fatal("blocked Stop must leave only the receive outstanding")
+	}
+	*ring.sq.kHead = 1
+	return r, receive
+}
+
+func TestZCRXReceiverEOFAfterBlockedStop(t *testing.T) {
+	h := &zcrxRecordingHandler{}
+	r, receive := blockedZCRXStop(t, h)
+	eof := zcrxCQE32{base: ioUringCqe{userData: receive}}
+	zcrxCQEHandler(r.ring, nil, &eof.base)
+	if !r.Stopped() || r.pool.ExtendedAvailable() != 1 || h.stopped != 1 {
+		t.Fatal("EOF should retire the receive without a cancellation CQE")
+	}
+	if len(h.data) != 1 || h.data[0].Len() != 0 {
+		t.Fatal("missing EOF buffer")
+	}
+	if err := h.data[0].Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestZCRXReceiverRetainsIdentityUntilCancelCompletion(t *testing.T) {
 	for _, originalFirst := range []bool{false, true} {
 		name := "cancel_first"
@@ -1079,34 +1115,33 @@ func TestZCRXReceiverRetainsIdentityUntilCancelCompletion(t *testing.T) {
 			name = "original_first"
 		}
 		t.Run(name, func(t *testing.T) {
-			pool := NewContextPools(1)
-			ext := pool.Extended()
 			h := &zcrxRecordingHandler{}
-			r := &ZCRXReceiver{pool: pool, handler: h, ext: ext}
-			r.state.Store(zcrxStateStopping)
-			extAnchors(ext).owner = r
-			receiveCQE := ioUringCqe{userData: PackExtended(ext).Raw(), res: -int32(ECANCELED)}
-			cancelCtx := r.cancel.prepare(r)
-			completeCancel := func() {
-				cancelCQEHandler(nil, nil, &ioUringCqe{userData: cancelCtx.Raw()})
+			r, receive := blockedZCRXStop(t, h)
+			if err := r.Stop(); err != nil || r.ring.sqCount() != 1 {
+				t.Fatalf("retry Stop: err=%v, queued=%d, want one cancellation", err, r.ring.sqCount())
 			}
+			cancel := r.ring.sq.sqeAt(0)
+			if cancel.opcode != IORING_OP_ASYNC_CANCEL || cancel.addr != receive || cancel.userData == receive {
+				t.Fatalf("cancel SQE %+v, want a distinct request targeting %#x", cancel, receive)
+			}
+			first := ioUringCqe{userData: cancel.userData}
+			second := ioUringCqe{userData: receive, res: -int32(ECANCELED)}
 			if originalFirst {
-				zcrxCQEHandler(nil, nil, &receiveCQE)
-			} else {
-				completeCancel()
+				first, second = second, first
 			}
-			if r.Stopped() || pool.ExtendedAvailable() != 0 {
+			dispatch := func(cqe *ioUringCqe) {
+				ext := cqe.Context().ExtSQE()
+				CastUserData[Ctx0](ext).Fn(r.ring, &ext.SQE, cqe)
+			}
+			dispatch(&first)
+			if r.Stopped() || r.pool.ExtendedAvailable() != 0 {
 				t.Fatal("receiver retired before both completions")
 			}
-			if originalFirst {
-				completeCancel()
-			} else {
-				zcrxCQEHandler(nil, nil, &receiveCQE)
-			}
+			dispatch(&second)
 			if len(h.errors) != 1 || !errors.Is(h.errors[0], ErrCanceled) {
 				t.Fatalf("OnError calls: got %v, want [%v]", h.errors, ErrCanceled)
 			}
-			if !r.Stopped() || r.ext != nil || pool.ExtendedAvailable() != 1 || h.stopped != 1 {
+			if !r.Stopped() || r.ext != nil || r.pool.ExtendedAvailable() != 1 || h.stopped != 1 {
 				t.Fatal("receiver did not retire exactly once after both completions")
 			}
 		})

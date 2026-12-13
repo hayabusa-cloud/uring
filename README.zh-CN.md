@@ -634,7 +634,7 @@ if err := ring.Receive(recvCtx, &clientFD, buf); err != nil {
    - `OnData` 交付指向 NIC 映射区域的 `ZCRXBuffer`。处理完毕后调用 `Release`，成功发布回填条目后才将槽位归还内核。若返回 `iox.ErrWouldBlock`，调用方必须保留缓冲区，稍后在 CQE 路径上重试释放。零长度 EOF 缓冲区没有回填标识，释放时不发布回填条目。返回 `false` 请求尽力停止。
    - `OnError` 交付 CQE 错误；返回 `false` 请求尽力停止。
    - `OnStopped` 在处理最后一个接收 CQE 时调用一次。此时取消 CQE 可能尚未到达。
-4. 如需提前结束接收，调用 `Stop`。继续将接收 CQE 和已提交的取消操作的 CQE 分发给各自的扩展处理函数，直到 `Stopped()` 返回 `true`。
+4. 如需提前结束接收，调用 `Stop`。若返回 `iox.ErrWouldBlock`，先推进 ring 的处理。若此时 `Active()` 仍返回 `true`，则重试 `Stop`。继续将接收 CQE 和已提交的取消操作的 CQE 分发给各自的扩展处理函数，直到 `Stopped()` 返回 `true`。
 5. 结束对所有已交付缓冲区的访问。处理完所属 ring 上的所有在途操作和待处理的 CQE，停止该 ring，再调用 `Close` 解除两处映射。
 
 ### 状态机
@@ -644,7 +644,7 @@ Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 
-取消提交失败时，`Stop` 回退至 `Active`。`Close` 幂等。
+取消请求提交失败时，接收器仍处于 `Active` 状态，本次尝试不会产生 CQE。`Close` 幂等。
 
 ### 处理器契约
 
