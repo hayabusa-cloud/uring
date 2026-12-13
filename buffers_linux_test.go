@@ -149,16 +149,6 @@ func TestRegisterBufferPool(t *testing.T) {
 	})
 }
 
-func TestAlignedMemBlock(t *testing.T) {
-	block := AlignedMemBlock()
-	if block == nil {
-		t.Fatal("block is nil")
-	}
-	if len(block) == 0 {
-		t.Error("block is empty")
-	}
-}
-
 func TestNewUnixSocketPair(t *testing.T) {
 	fds, err := newUnixSocketPair()
 	if err != nil {

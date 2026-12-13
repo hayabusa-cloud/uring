@@ -76,11 +76,6 @@ func (p *RegisterBufferPool) Fill(factory func() RegisterBuffer) {
 	}
 }
 
-// AlignedMemBlock returns a page-aligned memory block.
-func AlignedMemBlock() []byte {
-	return iobuf.AlignedMem(int(iobuf.PageSize), iobuf.PageSize)
-}
-
 // sliceOfMicroArray creates a slice of micro-sized arrays.
 func sliceOfMicroArray(s []byte, offset, n int) [][BufferSizeMicro]byte {
 	arr := (*[1 << 20][BufferSizeMicro]byte)(unsafe.Pointer(&s[offset]))

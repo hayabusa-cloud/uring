@@ -165,6 +165,15 @@ func TestRegisterBuffersFailureDoesNotPublishState(t *testing.T) {
 	runtime.KeepAlive(buffer)
 }
 
+func openDirectTestFile(path string) (*os.File, error) {
+	direct := zcall.O_DIRECT
+	if runtime.GOARCH == "arm64" {
+		// On arm64, zcall v0.4.5's 0x4000 selects O_DIRECTORY.
+		direct = 0x10000
+	}
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|direct, 0660)
+}
+
 func newPollingDirectFilePath(t *testing.T) string {
 	t.Helper()
 
@@ -198,7 +207,7 @@ func newDirectFilePathInDir(t *testing.T, base string) (string, error) {
 	}
 
 	probe := filepath.Join(dir, "probe_direct.txt")
-	f, err := os.OpenFile(probe, os.O_RDWR|os.O_CREATE|zcall.O_DIRECT, 0660)
+	f, err := openDirectTestFile(probe)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("open O_DIRECT probe: %w", err)
@@ -229,7 +238,7 @@ func newDirectFilePathInDir(t *testing.T, base string) (string, error) {
 func TestIOUring_BasicUsage(t *testing.T) {
 	fr := func(t *testing.T, ur *ioUring, path string) {
 		defer os.Remove(path)
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|zcall.O_DIRECT, 0660)
+		f, err := openDirectTestFile(path)
 		if err != nil {
 			t.Errorf("open file: %v", err)
 			return
@@ -308,7 +317,7 @@ func TestIOUring_BasicUsage(t *testing.T) {
 
 	fw := func(t *testing.T, ur *ioUring, path string) {
 		defer os.Remove(path)
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|zcall.O_DIRECT, 0660)
+		f, err := openDirectTestFile(path)
 		if err != nil {
 			t.Errorf("open file: %v", err)
 			return

@@ -171,11 +171,6 @@ func maximizeMemoryLock() {
 	}
 }
 
-// AlignedMemBlock returns a page-aligned memory block.
-func AlignedMemBlock() []byte {
-	return iobuf.AlignedMem(int(iobuf.PageSize), iobuf.PageSize)
-}
-
 // newUnixSocketPair creates a pair of connected Unix domain sockets.
 func newUnixSocketPair() ([2]iofd.FD, error) {
 	var fds [2]int32
