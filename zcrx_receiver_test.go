@@ -48,33 +48,10 @@ func TestZCRXConfigValidation(t *testing.T) {
 	}
 }
 
-func TestZCRXBufferRelease(t *testing.T) {
-	// Test that ZCRXBuffer.Release() exists on the public API.
-	// Since we can't easily create a real ZCRXBuffer without ZCRX support,
-	// this test mainly verifies the API exists and is callable.
-
-	// This test would require ZCRX hardware to fully test.
-	// For now, just verify the NoopZCRXHandler compiles and works.
-	var handler uring.ZCRXHandler = uring.NoopZCRXHandler{}
-
-	// Verify interface compliance
-	if handler == nil {
-		t.Error("NoopZCRXHandler should implement ZCRXHandler")
-	}
-}
-
 func TestNoopZCRXHandler(t *testing.T) {
 	handler := uring.NoopZCRXHandler{}
-
-	// Note: Can't test OnData with nil because it calls buf.Release()
-	// which requires a valid buffer. OnData behavior is tested when
-	// ZCRX is actually available.
-
-	// Test OnError returns false (stops on error)
 	if handler.OnError(errors.New("test error")) {
 		t.Error("NoopZCRXHandler.OnError should return false")
 	}
-
-	// Test OnStopped doesn't panic
 	handler.OnStopped()
 }

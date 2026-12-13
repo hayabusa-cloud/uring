@@ -80,7 +80,9 @@ Each accepted send borrows its entire submitted range, including the unsent suff
 
 ### ZCRX refills
 
-ZCRX starts with an empty refill ring; publish only kernel-delivered references. Release would-block preserves retry ownership; successful release consumes the view. EOF has no refill identity but still requires wrapper release. Check actual wrapper setup and CQE-format support, separately from kernel capability.
+Check ring setup and CQE format separately from kernel support. The refill ring starts empty. Return only kernel-delivered references. `ZCRXBuffer.Len()` reports the payload length. Even for a short payload, the refill entry carries the delivered offset and the full slot length from `ZCRXIfqRegistration.RxBufLen`.
+
+Call `Release` on the CQE path. If it returns `iox.ErrWouldBlock`, keep the same buffer and retry when space is available. Success consumes the view. Release the wrapper at EOF too. EOF publishes no refill entry. [Refill and retry test](../../zcrx_receiver_internal_test.go#L322)
 
 ## Multicast
 
