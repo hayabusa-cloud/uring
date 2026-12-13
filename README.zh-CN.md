@@ -620,28 +620,33 @@ if err := ring.Receive(recvCtx, &clientFD, buf); err != nil {
 
 `ZCRXReceiver` 管理通过 `io_uring` 从 NIC 硬件 RX 队列进行的零拷贝接收。
 
-以下生命周期要求使用 32 字节的 CQE（`IORING_SETUP_CQE32`）。`Options` 尚不支持设置此标志。对于通过 `New` 创建的 ring，`NewZCRXReceiver` 会先校验 `ZCRXConfig`。校验失败时返回 `ErrInvalidParam`，通过时返回 `ErrNotSupported`。
+接收器要求使用单一提交者、延迟任务执行和 32 字节的 CQE（`IORING_SETUP_CQE32`）。`Options` 尚不支持设置此标志。对于通过 `New` 创建的 ring，`NewZCRXReceiver` 会先校验 `ZCRXConfig`。校验失败时返回 `ErrInvalidParam`，通过时返回 `ErrNotSupported`。
+
+分发时需要用到 CQE 后半部分的接收数据偏移量。`Wait` 和 `WaitExtended` 返回的副本不含此偏移量。
 
 将 `ChunkSize` 保持为零即可请求系统页大小。显式指定大小需要 `ZCRX_FEATURE_RX_PAGE_SIZE` 支持，且指定值必须是大于或等于系统页大小的 2 的幂。
 
+启用 `UseHugePages` 时，请将 `AreaSize` 设为主机默认大页大小的整数倍。此选项不会改变 `ChunkSize`。
+
 ### 生命周期
 
-1. 在支持 CQE32 的 ring 上调用 `NewZCRXReceiver` 创建接收器。构造器会注册 ZCRX 接口队列、映射接收区域并初始化空的补充 ring。Linux 提供初始接收缓冲区；补充 ring 用于归还已交付的缓冲区。
-2. 调用 `Start`，在 ring 上提交扩展 `RECV_ZC` 操作。
+1. `NewZCRXReceiver` 通过 `QueryZCRX` 检查内核支持情况，映射接收区域和补充 ring，然后注册接口队列。Linux 提供初始接收缓冲区。补充 ring 初始为空。
+2. `Start` 使用扩展上下文提交多次完成的 `RECV_ZC` 操作。在接收器完成退出流程之前，保持套接字打开。
 3. CQE 分发时，ZCRX 完成事件路由至 `ZCRXHandler`：
    - `OnData` 交付指向 NIC 映射区域的 `ZCRXBuffer`。处理完毕后调用 `Release`，成功发布回填条目后才将槽位归还内核。若返回 `iox.ErrWouldBlock`，调用方必须保留缓冲区，稍后在 CQE 路径上重试释放。零长度 EOF 缓冲区没有回填标识，释放时不发布回填条目。返回 `false` 请求尽力停止。
    - `OnError` 交付 CQE 错误；返回 `false` 请求尽力停止。
-   - `OnStopped` 在进入 `Stopped` 前的终态退出阶段被调用一次。
-4. 调用 `Stop` 提交异步取消，接收器依次经历 `Stopping` → `Retiring` → `Stopped`。
-5. 轮询 `Stopped` 直至返回 `true`，停止所属 ring，再调用 `Close` 释放映射区域与补充 ring。
+   - `OnStopped` 在处理最后一个接收 CQE 时调用一次。此时取消 CQE 可能尚未到达。
+4. 如需提前结束接收，调用 `Stop`。若返回 `iox.ErrWouldBlock`，先推进 ring 的处理。若此时 `Active()` 仍返回 `true`，则重试 `Stop`。继续将接收 CQE 和已提交的取消操作的 CQE 分发给各自的扩展处理函数，直到 `Stopped()` 返回 `true`。
+5. 结束对所有已交付缓冲区的访问。处理完所属 ring 上的所有在途操作和待处理的 CQE，停止该 ring，再调用 `Close` 解除两处映射。
 
 ### 状态机
 
 ```
+Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 
-取消提交失败时，`Stop` 回退至 `Active`。`Close` 幂等。
+取消请求提交失败时，接收器仍处于 `Active` 状态，本次尝试不会产生 CQE。`Close` 幂等。
 
 ### 处理器契约
 

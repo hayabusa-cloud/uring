@@ -2065,12 +2065,33 @@ func TestRegisterZCRXIfqRequiresAdvertisedRxBufferLength(t *testing.T) {
 		t.Fatalf("RegisterZCRXIfq non-power-of-two error = %v, want %v", err, ErrInvalidParam)
 	}
 
-	pageSize := uint32(os.Getpagesize())
-	if _, err := ring.registerZCRXIfqWithFeatures(1, 2, 4, &area, &region, pageSize, 0); !errors.Is(err, ErrNotSupported) {
-		t.Fatalf("registerZCRXIfqWithFeatures without capability error = %v, want %v", err, ErrNotSupported)
+	// The -1 descriptor allows a kernel query but cannot register a queue.
+	query, err := ring.QueryZCRX()
+	if err != nil && !errors.Is(err, ErrNotSupported) {
+		t.Fatal(err)
 	}
-	if _, err := ring.registerZCRXIfqWithFeatures(1, 2, 4, &area, &region, pageSize, ZCRX_FEATURE_RX_PAGE_SIZE); err == nil || errors.Is(err, ErrNotSupported) {
-		t.Fatalf("registerZCRXIfqWithFeatures with capability error = %v, want a kernel registration error", err)
+	_, err = ring.RegisterZCRXIfq(1, 2, 4, &area, &region, uint32(os.Getpagesize()))
+	if query == nil || query.Features&ZCRX_FEATURE_RX_PAGE_SIZE == 0 {
+		if !errors.Is(err, ErrNotSupported) {
+			t.Fatalf("RegisterZCRXIfq without capability = %v, want ErrNotSupported", err)
+		}
+	} else if err == nil || errors.Is(err, ErrNotSupported) {
+		t.Fatalf("RegisterZCRXIfq with capability = %v, want a kernel registration error", err)
+	}
+}
+
+func TestZCRXPageSizeRequiresCompleteFeatureField(t *testing.T) {
+	query := QueryZCRX{Features: ZCRX_FEATURE_RX_PAGE_SIZE, ResultSize: 23}
+	if query.supportsRXPageSize() {
+		t.Fatal("accepted a partial feature field")
+	}
+	query.ResultSize = 24
+	if !query.supportsRXPageSize() {
+		t.Fatal("ignored a complete feature field")
+	}
+	query.Features = 0
+	if query.supportsRXPageSize() {
+		t.Fatal("accepted an unadvertised feature")
 	}
 }
 

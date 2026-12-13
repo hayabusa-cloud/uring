@@ -620,28 +620,33 @@ if err := ring.Receive(recvCtx, &clientFD, buf); err != nil {
 
 `ZCRXReceiver` は `io_uring` を通じて NIC ハードウェア RX キューからゼロコピー受信を行う仕組みを管理します。
 
-以下のライフサイクルには 32 バイトの CQE（`IORING_SETUP_CQE32`）が必要です。`Options` ではこのフラグを指定できません。`New` で作成したリングでは、`NewZCRXReceiver` は `ZCRXConfig` の検証に失敗すると `ErrInvalidParam` を、検証に通ると `ErrNotSupported` を返します。
+レシーバには単一の発行元、タスクの遅延実行、32 バイトの CQE（`IORING_SETUP_CQE32`）が必要です。`Options` ではこのフラグを指定できません。`New` で作成したリングでは、`NewZCRXReceiver` は `ZCRXConfig` の検証に失敗すると `ErrInvalidParam` を、検証に通ると `ErrNotSupported` を返します。
+
+ディスパッチには CQE の後半にある受信データのオフセットが必要です。`Wait` と `WaitExtended` が返すコピーにはこの値が含まれません。
 
 システムのページサイズを使う場合は、`ChunkSize` をゼロのままにします。サイズを明示するには `ZCRX_FEATURE_RX_PAGE_SIZE` が必要です。システムのページサイズ以上の 2 の累乗を指定してください。
 
+`UseHugePages` を有効にする場合は、`AreaSize` をホストのデフォルトの Huge Page サイズの倍数に設定します。`ChunkSize` はこの設定の影響を受けません。
+
 ### ライフサイクル
 
-1. CQE32 対応リング上で `NewZCRXReceiver` を生成する。コンストラクタが ZCRX インターフェースキューを登録し、受信領域をマッピングして、空の補充リングを初期化する。初期受信バッファは Linux が供給し、補充リングは配送済みバッファの返却に使う。
-2. `Start` を呼び出し、リング上で拡張 `RECV_ZC` 操作を発行する。
+1. `NewZCRXReceiver` は `QueryZCRX` でカーネルの対応状況を確認し、受信領域と補充リングをマッピングしてからインターフェースキューを登録する。初期受信バッファは Linux が供給し、補充リングは空の状態で始まる。
+2. `Start` は拡張コンテキストでマルチショットの `RECV_ZC` を発行する。レシーバの終了処理が完了するまでソケットを開いたままにする。
 3. CQE のディスパッチ経路で ZCRX 完了が `ZCRXHandler` に届く。
     - `OnData`: NIC マップ領域を指す `ZCRXBuffer` を受け取る。処理後に `Release` を呼び、補充エントリの公開に成功するとスロットがカーネルに返却される。`iox.ErrWouldBlock` が返った場合はバッファを保持し、後で CQE 経路上で解放を再試行する。長さゼロの EOF バッファには補充用の識別情報がなく、エントリを公開せずに解放される。ベストエフォートでの停止を要求するには `false` を返す。
     - `OnError`: CQE エラーを受け取る。ベストエフォートでの停止を要求するには `false` を返す。
-    - `OnStopped`: 状態が `Stopped` に移行する直前に一度だけ呼ばれる。
-4. `Stop` を呼び出して非同期キャンセルを発行する。レシーバは `Stopping` → `Retiring` → `Stopped` と遷移する。
-5. `Stopped` が `true` を返すまでポーリングし、リングを停止してから `Close` でマップ領域と補充リングのマッピングを解放する。
+    - `OnStopped` は最後の受信 CQE の処理中に一度だけ呼ばれる。この時点ではキャンセル CQE がまだ届いていない場合がある。
+4. 受信を途中で打ち切るには `Stop` を呼び出す。`iox.ErrWouldBlock` が返ったら、リングの処理を進め、`Active()` が引き続き `true` を返す場合に `Stop` を再試行する。`Stopped()` が `true` を返すまで、受信 CQE と、キャンセルを発行した場合はその CQE を、それぞれの拡張ハンドラに渡し続ける。
+5. 受け取ったすべてのバッファの使用を終える。リングの未処理の操作と完了をすべて処理してリングを停止し、`Close` で両方のマッピングを解除する。
 
 ### 状態機械
 
 ```
+Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 
-キャンセルの発行に失敗した場合、`Stop` は `Active` に復帰します。`Close` は冪等です。
+キャンセルの発行に失敗した場合、レシーバは `Active` のままで、その試行に対する CQE は発生しません。`Close` は冪等です。
 
 ### ハンドラの規約
 

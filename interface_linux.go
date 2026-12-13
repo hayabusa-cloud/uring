@@ -1299,15 +1299,19 @@ func (ur *Uring) RegisterZCRXIfq(ifIdx, ifRxq uint32, rqEntries uint32, area *ZC
 		if err != nil {
 			return ZCRXIfqRegistration{}, err
 		}
-		return ur.registerZCRXIfqWithFeatures(ifIdx, ifRxq, rqEntries, area, region, rxBufLen, query.Features)
+		if !query.supportsRXPageSize() {
+			return ZCRXIfqRegistration{}, ErrNotSupported
+		}
 	}
-	return ur.registerZCRXIfqWithFeatures(ifIdx, ifRxq, rqEntries, area, region, 0, 0)
+	return ur.registerZCRXQueue(ifIdx, ifRxq, rqEntries, area, region, rxBufLen)
 }
 
-func (ur *Uring) registerZCRXIfqWithFeatures(ifIdx, ifRxq uint32, rqEntries uint32, area *ZCRXAreaReg, region *RegionDesc, rxBufLen, features uint32) (ZCRXIfqRegistration, error) {
-	if rxBufLen != 0 && features&ZCRX_FEATURE_RX_PAGE_SIZE == 0 {
-		return ZCRXIfqRegistration{}, ErrNotSupported
-	}
+func (q *QueryZCRX) supportsRXPageSize() bool {
+	const end = unsafe.Offsetof(q.Features) + unsafe.Sizeof(q.Features)
+	return q.ResultSize >= uint32(end) && q.Features&ZCRX_FEATURE_RX_PAGE_SIZE != 0
+}
+
+func (ur *Uring) registerZCRXQueue(ifIdx, ifRxq, rqEntries uint32, area *ZCRXAreaReg, region *RegionDesc, rxBufLen uint32) (ZCRXIfqRegistration, error) {
 	reg := ioUringZCRXIfqReg{
 		ifIdx:     ifIdx,
 		ifRxq:     ifRxq,

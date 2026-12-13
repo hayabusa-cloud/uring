@@ -620,28 +620,33 @@ Pour le `Send` de cette séquence, activez `NotifySucceed` et laissez `IOSQE_CQE
 
 `ZCRXReceiver` gère la réception sans copie depuis une file RX matérielle de NIC via `io_uring`.
 
-Le cycle de vie décrit ci-dessous nécessite des CQE de 32 octets (`IORING_SETUP_CQE32`). `Options` ne propose pas ce réglage. Sur les rings créés avec `New`, `NewZCRXReceiver` renvoie `ErrInvalidParam` si la validation de `ZCRXConfig` échoue et `ErrNotSupported` dans le cas contraire.
+Le récepteur nécessite un émetteur unique, l’exécution différée des tâches et des CQE de 32 octets (`IORING_SETUP_CQE32`). `Options` ne propose pas ce réglage. Sur les rings créés avec `New`, `NewZCRXReceiver` renvoie `ErrInvalidParam` si la validation de `ZCRXConfig` échoue et `ErrNotSupported` dans le cas contraire.
+
+La distribution nécessite le décalage des données reçues, situé dans la seconde moitié de chaque CQE. Les copies renvoyées par `Wait` et `WaitExtended` l’omettent.
 
 Laissez `ChunkSize` à zéro pour demander la taille de page du système. Une taille explicite nécessite `ZCRX_FEATURE_RX_PAGE_SIZE` et doit être une puissance de deux supérieure ou égale à la taille de page du système.
 
+Avec `UseHugePages`, choisissez pour `AreaSize` un multiple de la taille par défaut des pages géantes du système. Cette option laisse `ChunkSize` inchangé.
+
 ### Cycle de vie
 
-1. Avec un ring compatible CQE32, on crée le récepteur via `NewZCRXReceiver`. Le constructeur enregistre la file d'interface ZCRX, mappe la zone de réception et initialise un ring de remplissage vide. Linux fournit les buffers de réception initiaux ; le ring de remplissage restitue les buffers livrés.
-2. Appelez `Start` pour soumettre l'opération étendue `RECV_ZC` sur le ring.
+1. `NewZCRXReceiver` vérifie la prise en charge par le noyau avec `QueryZCRX`, mappe la zone de réception et le ring de remplissage, puis enregistre la file de l’interface. Linux fournit les tampons initiaux. Le ring de remplissage est vide au départ.
+2. `Start` soumet une opération multishot `RECV_ZC` avec un contexte étendu. Gardez le socket ouvert jusqu’à la fin du traitement des CQE du récepteur.
 3. Sur le chemin de distribution des CQE, les complétions ZCRX sont acheminées vers le `ZCRXHandler` :
     - `OnData` livre un `ZCRXBuffer` pointant vers la zone mappée par la NIC. Appelez `Release` après traitement ; la publication réussie dans la file de remplissage restitue le slot au noyau. Si la méthode renvoie `iox.ErrWouldBlock`, conservez le tampon et réessayez la libération plus tard sur le chemin des CQE. Un tampon EOF de longueur nulle n'a pas d'identité de remplissage et se libère sans publier d'entrée. Renvoyer `false` demande un arrêt au mieux.
     - `OnError` livre les erreurs CQE. Renvoyer `false` demande un arrêt au mieux.
-    - `OnStopped` s'exécute une fois lors du retrait terminal avant que l'état ne devienne `Stopped`.
-4. On appelle `Stop` pour soumettre une annulation asynchrone. Le récepteur transite par `Stopping` → `Retiring` → `Stopped`.
-5. On interroge `Stopped` jusqu'à ce qu'il renvoie `true`, on arrête le ring propriétaire, puis on appelle `Close` pour libérer la zone mappée et le mappage du ring de remplissage.
+    - `OnStopped` s’exécute une fois lors du traitement de la dernière CQE de réception. La CQE d’annulation peut encore être en attente.
+4. Pour interrompre la réception, appelez `Stop`. Si cet appel renvoie `iox.ErrWouldBlock`, faites progresser le ring et rappelez `Stop` si `Active()` renvoie toujours `true`. Continuez à transmettre les CQE de réception et l’éventuelle CQE d’annulation à leurs gestionnaires étendus respectifs jusqu’à ce que `Stopped()` renvoie `true`.
+5. Terminez d’utiliser tous les tampons reçus. Videz et arrêtez le ring propriétaire, puis appelez `Close` pour libérer les deux mappages.
 
 ### Machine à états
 
 ```
+Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 
-`Stop` revient à l'état `Active` si la soumission d'annulation échoue. `Close` est idempotent.
+Si la soumission de l’annulation échoue, le récepteur reste dans l’état `Active` et cette tentative ne produit aucune CQE. `Close` est idempotent.
 
 ### Contrat du gestionnaire
 

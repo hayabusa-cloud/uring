@@ -620,28 +620,33 @@ Enable `NotifySucceed` and leave `IOSQE_CQE_SKIP_SUCCESS` clear for the `Send` i
 
 `ZCRXReceiver` drives zero-copy receive from a NIC hardware RX queue through `io_uring`.
 
-The lifecycle below requires 32-byte CQEs (`IORING_SETUP_CQE32`). `Options` does not expose this flag. On rings created by `New`, `NewZCRXReceiver` returns `ErrInvalidParam` if `ZCRXConfig` fails validation and `ErrNotSupported` otherwise.
+The receiver requires a single issuer, deferred task execution and 32-byte CQEs (`IORING_SETUP_CQE32`). `Options` does not expose this flag. On rings created by `New`, `NewZCRXReceiver` returns `ErrInvalidParam` if `ZCRXConfig` fails validation and `ErrNotSupported` otherwise.
+
+The dispatcher needs the receive offset in the second half of each CQE. The copies returned by `Wait` and `WaitExtended` omit it.
 
 Leave `ChunkSize` at zero to request the system page size. An explicit size must be a power of two at least as large as the system page size and requires `ZCRX_FEATURE_RX_PAGE_SIZE`.
 
+With `UseHugePages`, set `AreaSize` to a multiple of the host’s default huge page size. This option leaves `ChunkSize` unchanged.
+
 ### Lifecycle
 
-1. With a CQE32-enabled ring, create the receiver with `NewZCRXReceiver`. The constructor registers the ZCRX interface queue, maps the receive area, and initializes an empty refill ring. Linux supplies the initial receive buffers; the refill ring returns delivered buffers.
-2. Call `Start` to submit the extended `RECV_ZC` operation.
+1. `NewZCRXReceiver` checks kernel support with `QueryZCRX`, maps the receive area and refill ring, then registers the interface queue. Linux supplies the initial buffers. The refill ring starts empty.
+2. `Start` submits a multishot `RECV_ZC` with an extended context. Keep the socket open until the receiver retires.
 3. On the CQE dispatch path, ZCRX completions route to the `ZCRXHandler`:
     - `OnData` delivers a `ZCRXBuffer` pointing into the NIC-mapped area. Call `Release` when done; successful refill publication returns the slot to the kernel. If it returns `iox.ErrWouldBlock`, retain the buffer and retry release later on the CQE path. A zero-length EOF buffer has no refill identity and releases without a refill entry. Return `false` to request a best-effort stop.
     - `OnError` delivers CQE errors. Return `false` to request a best-effort stop.
-    - `OnStopped` fires once during terminal retirement, before the state reaches `Stopped`.
-4. Call `Stop` to submit an async cancel. The receiver transitions through `Stopping` → `Retiring` → `Stopped`.
-5. Poll `Stopped` until it returns `true`, stop the owning ring, then call `Close` to release the mapped area and the refill-ring mapping.
+    - `OnStopped` runs once on the terminal receive CQE. A cancellation CQE may still be pending.
+4. To end the receive early, call `Stop`. On `iox.ErrWouldBlock`, drive the ring and retry `Stop` if `Active()` still returns `true`. Keep dispatching receive CQEs and any cancellation CQE through their respective extended handlers until `Stopped()` returns `true`.
+5. Finish using all delivered buffers. Drain and stop the owning ring, then call `Close` to unmap both regions.
 
 ### State machine
 
 ```
+Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 
-`Stop` reverts to `Active` if cancel submission fails. `Close` is idempotent.
+If cancellation submission fails, the receiver stays `Active` and that attempt produces no CQE. `Close` is idempotent.
 
 ### Handler contract
 

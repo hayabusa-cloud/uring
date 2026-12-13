@@ -367,11 +367,11 @@
 //
 // Zero-copy receive (ZCRX):
 //   - [Uring.QueryZCRX], [Uring.RegisterZCRXIfq]
-//   - [NewZCRXReceiver] is wired for rings created with 32-byte CQEs. The
-//     current [Options] surface does not expose `IORING_SETUP_CQE32`, so rings
-//     created through the standard [New] path return [ErrNotSupported] from
-//     this constructor. Until a CQE32 setup path is exposed, the receiver docs
-//     describe the boundary contract rather than a runnable public setup recipe.
+//   - [NewZCRXReceiver] requires 32-byte CQEs. [Options] cannot request
+//     IORING_SETUP_CQE32. On rings created by [New], the constructor returns
+//     [ErrInvalidParam] if [ZCRXConfig] fails validation and [ErrNotSupported]
+//     otherwise. Dispatch requires the receive offset in the CQE extension.
+//     The copies returned by [Uring.Wait] and [Uring.WaitExtended] omit it.
 //
 // # Performance
 //
