@@ -240,7 +240,8 @@ var zcrxAsyncCancelByUserData = func(ring *Uring, ctx SQEContext, userData uint6
 // An explicit ChunkSize requires ZCRX_FEATURE_RX_PAGE_SIZE and must be
 // a power of two at least as large as the system page size.
 // The refill queue starts empty; ZCRXBuffer.Release returns delivered buffers to the kernel.
-// Returns ErrNotSupported if ZCRX is unavailable.
+// Missing kernel capabilities return ErrNotSupported before interface lookup
+// or mapping. Query errors pass through. Registration checks device support.
 func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXReceiver, error) {
 	cfg.defaults()
 	if err := cfg.validate(); err != nil {
@@ -253,9 +254,13 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 
 	query, err := ring.QueryZCRX()
 	if err != nil {
+		return nil, err
+	}
+	const ctrlEnd = unsafe.Offsetof(query.NrCtrlOpcodes) + unsafe.Sizeof(query.NrCtrlOpcodes)
+	if query.ResultSize < uint32(ctrlEnd) || query.NrCtrlOpcodes == 0 {
 		return nil, ErrNotSupported
 	}
-	if query.NrCtrlOpcodes == 0 {
+	if cfg.ChunkSize != 0 && !query.supportsRXPageSize() {
 		return nil, ErrNotSupported
 	}
 
@@ -279,14 +284,13 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 		Flags:    IORING_MEM_REGION_TYPE_USER,
 	}
 
-	registration, err := ring.registerZCRXIfqWithFeatures(
+	registration, err := ring.registerZCRXQueue(
 		uint32(iface.Index),
 		uint32(cfg.RxQueue),
 		uint32(cfg.RqEntries),
 		&areaReg,
 		&regionDesc,
 		uint32(cfg.ChunkSize),
-		query.Features,
 	)
 	if err != nil {
 		area.unmap()

@@ -968,21 +968,39 @@ func TestNewZCRXReceiverChunkSizeGate(t *testing.T) {
 	// Linux rejects queue -1 before attaching a device. This distinguishes a
 	// registration attempt from an unsupported chunk size on an ordinary host.
 	page := os.Getpagesize()
-	cfg := ZCRXConfig{IfName: "lo", RxQueue: math.MaxUint32, AreaSize: 4 * page, RqEntries: 4}
 	pool := NewContextPools(1)
 	for _, chunk := range []int{0, page} {
-		cfg.ChunkSize = chunk
+		cfg := ZCRXConfig{IfName: "lo", RxQueue: math.MaxUint32, AreaSize: 4 * page, RqEntries: 4, ChunkSize: chunk}
+		unsupported := query == nil || query.NrCtrlOpcodes == 0 || (chunk != 0 && query.Features&ZCRX_FEATURE_RX_PAGE_SIZE == 0)
+		if unsupported {
+			// An unavailable feature must be reported before interface lookup.
+			cfg.IfName = "missing/zcrx"
+		}
 		receiver, err := NewZCRXReceiver(ring, pool, cfg)
 		if receiver != nil {
 			t.Fatalf("ChunkSize %d: unexpected receiver", chunk)
 		}
-		if query == nil || query.NrCtrlOpcodes == 0 || (chunk != 0 && query.Features&ZCRX_FEATURE_RX_PAGE_SIZE == 0) {
+		if unsupported {
 			if !errors.Is(err, ErrNotSupported) {
 				t.Fatalf("ChunkSize %d: got %v, want ErrNotSupported", chunk, err)
 			}
 		} else if !errors.Is(err, ErrInvalidParam) && !errors.Is(err, ErrPermission) {
 			t.Fatalf("ChunkSize %d: got %v, want rejected queue or permission denied", chunk, err)
 		}
+	}
+}
+
+func TestNewZCRXReceiverPreservesQueryError(t *testing.T) {
+	ring := newRegistrationFailureTestRing()
+	ring.ringFd = -2 // Linux permits -1 for ring-independent queries.
+	ring.params.flags = IORING_SETUP_CQE32
+	_, want := ring.QueryZCRX()
+	if want == nil {
+		t.Fatal("QueryZCRX succeeded with an invalid ring descriptor")
+	}
+	receiver, err := NewZCRXReceiver(ring, NewContextPools(1), ZCRXConfig{IfName: "lo"})
+	if receiver != nil || !errors.Is(err, want) {
+		t.Fatalf("NewZCRXReceiver = (%v, %v), want (nil, %v)", receiver, err, want)
 	}
 }
 
