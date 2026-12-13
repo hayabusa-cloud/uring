@@ -86,9 +86,9 @@ Keep backend dispatch available for late CQEs after a `takt` loop drains or a se
 
 When closing a file through `Uring.Close`, leave `IOSQE_CQE_SKIP_SUCCESS` clear. After admission, stop using the fd or slot and reap the close result before the final `Uring.Stop`. Keep single-issuer task affinity through `Stop`. [Close and ring teardown](../boundary/resources.md#cancellation-and-teardown)
 
-For an early exit, call `ZCRXReceiver.Stop`. On `iox.ErrWouldBlock`, the SQ was full and no cancellation was queued. Drive the ring, dispatch completions, and retry `Stop` if `Active()` is still true. The receive can end before the retry. [EOF after a full SQ](../../zcrx_receiver_internal_test.go#L1095)
+For an early exit, call `ZCRXReceiver.Stop`. On `iox.ErrWouldBlock`, the SQ was full and no cancellation was queued. Drive the ring, dispatch completions, and retry `Stop` if `Active()` is still true. The receive can end before the retry. [EOF after a full SQ](../../zcrx_receiver_internal_test.go#L1096)
 
-`OnStopped` runs on the terminal receive CQE. A queued cancellation can complete before or after it. Dispatch each CQE through its own extended handler until `Stopped()` returns true. Finish using all [delivered buffers](../boundary/resources.md#zcrx-refills), drain and stop the ring, then call `ZCRXReceiver.Close`. [Both completion orders](../../zcrx_receiver_internal_test.go#L1111)
+`OnStopped` runs on the terminal receive CQE. A queued cancellation can complete before or after it. Dispatch each CQE through its own extended handler until `Stopped()` returns true. Finish using all [delivered buffers](../boundary/resources.md#zcrx-refills), drain and stop the ring, then call `ZCRXReceiver.Close`. [Both completion orders](../../zcrx_receiver_internal_test.go#L1112)
 
 ## Validate
 

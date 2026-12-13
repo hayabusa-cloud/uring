@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -1160,4 +1161,24 @@ func TestZCRXAreaRejectsPartialHugePage(t *testing.T) {
 	if !errors.Is(err, ErrInvalidParam) || area.ptr != nil || area.ringPtr != nil {
 		t.Fatalf("partial huge page: area %+v, error %v, want no mappings and ErrInvalidParam", area, err)
 	}
+
+	// The sizing failure happens after memfd_create, before either mapping.
+	t.Run("memfd closed", func(t *testing.T) {
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skipf("cannot inspect open descriptors: %v", err)
+		}
+		for _, fd := range fds {
+			target, err := os.Readlink("/proc/self/fd/" + fd.Name())
+			if errors.Is(err, os.ErrNotExist) {
+				continue // ReadDir closed its own descriptor.
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSuffix(target, " (deleted)") == "/memfd:uring-zcrx" {
+				t.Fatalf("ZCRX memfd %s still open after rejected area size", fd.Name())
+			}
+		}
+	})
 }

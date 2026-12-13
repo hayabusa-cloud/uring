@@ -82,13 +82,13 @@ Each accepted send borrows its entire submitted range, including the unsent suff
 
 Check ring setup and dispatch separately from kernel support. `Options` cannot request `IORING_SETUP_CQE32`. The receiver needs the offset in the second half of the 32-byte CQE. Preserve the complete CQE when dispatching. The copies returned by `Wait` and `WaitExtended` omit the offset. [Receive handler](../../zcrx_receiver_linux.go#L500-L521) · [CQEView](../../cqe_view_unix.go#L56-L65) · [ExtCQE](../../cqe_extended_unix.go#L17-L29)
 
-`NewZCRXReceiver` maps the receive area and refill ring before registration. It rounds the aligned header plus the entries up to a system page. It reserves one page for the header when `QueryZCRX` omits the layout. Use the offsets and entry count returned by registration to access the queue. [Mapping and rollback tests](../../zcrx_receiver_internal_test.go#L927-L975) · [Device-free registration](../../zcrx_receiver_internal_test.go#L992)
+`NewZCRXReceiver` maps the receive area and refill ring before registration. It rounds the aligned header plus the entries up to a system page. It reserves one page for the header when `QueryZCRX` omits the layout. Use the offsets and entry count returned by registration to access the queue. [Mapping and rollback tests](../../zcrx_receiver_internal_test.go#L928-L976) · [Device-free registration](../../zcrx_receiver_internal_test.go#L993)
 
-With `UseHugePages`, the receive area must span whole default huge pages. Setup uses one temporary hugetlb memfd and closes it after mapping or on failure. A partial huge page fails with `ErrInvalidParam` before mapping. The refill ring still uses ordinary pages. [Area sizing](../../zcrx_receiver_linux.go#L589-L613) · [Partial page test](../../zcrx_receiver_internal_test.go#L1151)
+With `UseHugePages`, the receive area must span whole default huge pages. Setup uses one temporary hugetlb memfd and closes it after mapping or on failure. A partial huge page fails with `ErrInvalidParam` before mapping. The refill ring still uses ordinary pages. [Area sizing](../../zcrx_receiver_linux.go#L589-L613) · [Partial page and descriptor cleanup test](../../zcrx_receiver_internal_test.go#L1152)
 
 The refill ring starts empty. Return only kernel-delivered references. `ZCRXBuffer.Len()` reports the payload length. Even for a short payload, the refill entry carries the delivered offset and the full slot length from `ZCRXIfqRegistration.RxBufLen`.
 
-Call `Release` on the CQE path. If it returns `iox.ErrWouldBlock`, keep the same buffer and retry when space is available. Success consumes the view. Release the wrapper at EOF too. EOF publishes no refill entry. [Refill and retry test](../../zcrx_receiver_internal_test.go#L324)
+Call `Release` on the CQE path. If it returns `iox.ErrWouldBlock`, keep the same buffer and retry when space is available. Success consumes the view. Release the wrapper at EOF too. EOF publishes no refill entry. [Refill and retry test](../../zcrx_receiver_internal_test.go#L325)
 
 ## Multicast
 
