@@ -193,12 +193,12 @@ type zcrxArea struct {
 // unmap releases mapped memory.
 func (a *zcrxArea) unmap() {
 	if a.ringPtr != nil {
-		munmapRing(a.ringPtr, a.ringSize)
+		zcall.Munmap(a.ringPtr, uintptr(a.ringSize))
 		a.ringPtr = nil
 		a.ringSize = 0
 	}
 	if a.ptr != nil {
-		munmapArea(a.ptr, a.size)
+		zcall.Munmap(a.ptr, uintptr(a.size))
 		a.ptr = nil
 		a.size = 0
 	}
@@ -263,36 +263,24 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 	if err != nil {
 		return nil, err
 	}
-	ifIndex := uint32(iface.Index)
-
-	areaPtr, err := mmapArea(cfg.AreaSize, cfg.UseHugePages)
+	area, err := mapZCRXArea(cfg, query)
 	if err != nil {
-		return nil, err
-	}
-
-	pageSize := os.Getpagesize()
-	rqRingSize := cfg.RqEntries*int(unsafe.Sizeof(ZCRXRqe{})) + pageSize
-	rqRingSize = (rqRingSize + pageSize - 1) &^ (pageSize - 1)
-
-	rqRingPtr, err := mmapRing(rqRingSize)
-	if err != nil {
-		munmapArea(areaPtr, cfg.AreaSize)
 		return nil, err
 	}
 
 	areaReg := ZCRXAreaReg{
-		Addr: uint64(uintptr(areaPtr)),
-		Len:  uint64(cfg.AreaSize),
+		Addr: uint64(uintptr(area.ptr)),
+		Len:  uint64(area.size),
 	}
 
 	regionDesc := RegionDesc{
-		UserAddr: uint64(uintptr(rqRingPtr)),
-		Size:     uint64(rqRingSize),
+		UserAddr: uint64(uintptr(area.ringPtr)),
+		Size:     uint64(area.ringSize),
 		Flags:    IORING_MEM_REGION_TYPE_USER,
 	}
 
 	registration, err := ring.registerZCRXIfqWithFeatures(
-		ifIndex,
+		uint32(iface.Index),
 		uint32(cfg.RxQueue),
 		uint32(cfg.RqEntries),
 		&areaReg,
@@ -301,26 +289,18 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 		query.Features,
 	)
 	if err != nil {
-		munmapRing(rqRingPtr, rqRingSize)
-		munmapArea(areaPtr, cfg.AreaSize)
+		area.unmap()
 		return nil, err
 	}
 
-	rq := newZCRXRefillQ(rqRingPtr, registration)
-	effectiveChunkSize := int(registration.RxBufLen)
+	area.token = areaReg.RqAreaToken
+	area.chunkSize = int(registration.RxBufLen)
+	area.rq = newZCRXRefillQ(area.ringPtr, registration)
 	return &ZCRXReceiver{
 		ring:   ring,
 		pool:   pool,
 		zcrxID: registration.ID,
-		area: zcrxArea{
-			ptr:       areaPtr,
-			size:      cfg.AreaSize,
-			token:     areaReg.RqAreaToken,
-			chunkSize: effectiveChunkSize,
-			rq:        rq,
-			ringPtr:   rqRingPtr,
-			ringSize:  rqRingSize,
-		},
+		area:   area,
 	}, nil
 }
 
@@ -568,8 +548,34 @@ func (r *ZCRXReceiver) deliverError(err error) {
 	}
 }
 
-// mmapArea allocates the shared receive area via mmap.
-func mmapArea(size int, hugePages bool) (unsafe.Pointer, error) {
+// mapZCRXArea maps the receive area and its refill queue.
+func mapZCRXArea(cfg ZCRXConfig, query *QueryZCRX) (zcrxArea, error) {
+	// Entries follow the aligned header. Allow one page if the query omits the layout.
+	page := os.Getpagesize()
+	header := page
+	const layoutEnd = unsafe.Offsetof(query.RqHdrAlignment) + unsafe.Sizeof(query.RqHdrAlignment)
+	if query.ResultSize >= uint32(layoutEnd) && query.RqHdrAlignment != 0 {
+		mask := int(query.RqHdrAlignment) - 1
+		header = (int(query.RqHdrSize) + mask) &^ mask
+	}
+	size := header + cfg.RqEntries*int(unsafe.Sizeof(ZCRXRqe{}))
+	area := zcrxArea{size: cfg.AreaSize, ringSize: (size + page - 1) &^ (page - 1)}
+
+	var err error
+	area.ptr, err = mmapZCRXRegion(area.size, cfg.UseHugePages)
+	if err != nil {
+		return zcrxArea{}, err
+	}
+	area.ringPtr, err = mmapZCRXRegion(area.ringSize, false)
+	if err != nil {
+		area.unmap()
+		return zcrxArea{}, err
+	}
+	return area, nil
+}
+
+// mmapZCRXRegion allocates shared memory for a ZCRX mapping.
+func mmapZCRXRegion(size int, hugePages bool) (unsafe.Pointer, error) {
 	const mapHugeTLB = 0x040000
 	flags := uintptr(zcall.MAP_SHARED | zcall.MAP_ANONYMOUS)
 	if hugePages {
@@ -582,32 +588,6 @@ func mmapArea(size int, hugePages bool) (unsafe.Pointer, error) {
 		return nil, errFromErrno(errno)
 	}
 	return ptr, nil
-}
-
-// munmapArea releases the receive area.
-func munmapArea(ptr unsafe.Pointer, size int) {
-	if ptr != nil {
-		zcall.Munmap(ptr, uintptr(size))
-	}
-}
-
-// mmapRing allocates shared refill-ring memory via mmap.
-func mmapRing(size int) (unsafe.Pointer, error) {
-	flags := uintptr(zcall.MAP_SHARED | zcall.MAP_ANONYMOUS)
-	prot := uintptr(zcall.PROT_READ | zcall.PROT_WRITE)
-
-	ptr, errno := zcall.Mmap(nil, uintptr(size), prot, flags, ^uintptr(0), 0)
-	if errno != 0 {
-		return nil, errFromErrno(errno)
-	}
-	return ptr, nil
-}
-
-// munmapRing releases the refill ring.
-func munmapRing(ptr unsafe.Pointer, size int) {
-	if ptr != nil {
-		zcall.Munmap(ptr, uintptr(size))
-	}
 }
 
 // NoopZCRXHandler provides default ZCRXHandler behavior.

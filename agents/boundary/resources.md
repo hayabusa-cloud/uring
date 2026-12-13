@@ -80,9 +80,11 @@ Each accepted send borrows its entire submitted range, including the unsent suff
 
 ### ZCRX refills
 
-Check ring setup and CQE format separately from kernel support. The refill ring starts empty. Return only kernel-delivered references. `ZCRXBuffer.Len()` reports the payload length. Even for a short payload, the refill entry carries the delivered offset and the full slot length from `ZCRXIfqRegistration.RxBufLen`.
+Check ring setup and CQE format separately from kernel support. `NewZCRXReceiver` rounds the aligned header plus the entries up to a system page. It reserves one page for the header when `QueryZCRX` omits the layout. Use the offsets and entry count returned by registration to access the queue. [Mapping tests](../../zcrx_receiver_internal_test.go#L923)
 
-Call `Release` on the CQE path. If it returns `iox.ErrWouldBlock`, keep the same buffer and retry when space is available. Success consumes the view. Release the wrapper at EOF too. EOF publishes no refill entry. [Refill and retry test](../../zcrx_receiver_internal_test.go#L322)
+The refill ring starts empty. Return only kernel-delivered references. `ZCRXBuffer.Len()` reports the payload length. Even for a short payload, the refill entry carries the delivered offset and the full slot length from `ZCRXIfqRegistration.RxBufLen`.
+
+Call `Release` on the CQE path. If it returns `iox.ErrWouldBlock`, keep the same buffer and retry when space is available. Success consumes the view. Release the wrapper at EOF too. EOF publishes no refill entry. [Refill and retry test](../../zcrx_receiver_internal_test.go#L324)
 
 ## Multicast
 

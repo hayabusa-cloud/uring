@@ -8,7 +8,9 @@ package uring
 
 import (
 	"errors"
+	"math"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 	"unsafe"
@@ -874,25 +876,11 @@ func TestZCRXReceiverFinishPublishesStoppedAfterOnStopped(t *testing.T) {
 
 func TestZCRXReceiverCloseRequiresStoppedAndClosedRing(t *testing.T) {
 	ring := &Uring{ioUring: &ioUring{ringFd: -1}}
-	areaSize := os.Getpagesize()
-	areaPtr, err := mmapArea(areaSize, false)
+	area, err := mapZCRXArea(ZCRXConfig{AreaSize: os.Getpagesize(), RqEntries: 4}, &QueryZCRX{})
 	if err != nil {
-		t.Fatalf("mmap area: %v", err)
+		t.Fatal(err)
 	}
-	ringPtr, err := mmapRing(areaSize)
-	if err != nil {
-		munmapArea(areaPtr, areaSize)
-		t.Fatalf("mmap refill ring: %v", err)
-	}
-	r := &ZCRXReceiver{
-		ring: ring,
-		area: zcrxArea{
-			ptr:      areaPtr,
-			size:     areaSize,
-			ringPtr:  ringPtr,
-			ringSize: areaSize,
-		},
-	}
+	r := &ZCRXReceiver{ring: ring, area: area}
 	t.Cleanup(r.area.unmap)
 
 	r.state.Store(zcrxStateStopping)
@@ -932,22 +920,70 @@ func TestZCRXReceiverCloseRequiresStoppedAndClosedRing(t *testing.T) {
 	}
 }
 
-func TestZCRXMmapHelpersAllocateWritableMemory(t *testing.T) {
-	size := os.Getpagesize()
-
-	area, err := mmapArea(size, false)
-	if err != nil {
-		t.Fatalf("mmapArea: %v", err)
+func TestZCRXRefillMapping(t *testing.T) {
+	page := os.Getpagesize()
+	for _, tt := range []struct {
+		name    string
+		query   QueryZCRX
+		entries int
+		want    int
+	}{
+		{"small queue", QueryZCRX{RqHdrSize: 128, RqHdrAlignment: 64, ResultSize: 32}, 4, page},
+		{"full page of entries", QueryZCRX{RqHdrSize: 8, RqHdrAlignment: 64, ResultSize: 40}, page / 16, 2 * page},
+		{"aligned header", QueryZCRX{RqHdrSize: 8, RqHdrAlignment: uint32(page), ResultSize: 32}, 4, 2 * page},
+		{"short query", QueryZCRX{RqHdrSize: 8, RqHdrAlignment: 64, ResultSize: 31}, 4, 2 * page},
+		{"no alignment", QueryZCRX{RqHdrSize: 8, ResultSize: 40}, 4, 2 * page},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := ZCRXConfig{AreaSize: page, RqEntries: tt.entries}
+			area, err := mapZCRXArea(cfg, &tt.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer area.unmap()
+			if area.ringSize != tt.want {
+				t.Fatalf("refill mapping = %d bytes, want %d", area.ringSize, tt.want)
+			}
+			*(*byte)(area.ptr) = 0x5a
+			*(*byte)(area.ringPtr) = 0xa5
+			if *(*byte)(area.ptr) != 0x5a {
+				t.Fatal("refill ring aliases the receive area")
+			}
+		})
 	}
-	defer munmapArea(area, size)
-	*(*byte)(area) = 0x5a
+}
 
-	ring, err := mmapRing(size)
-	if err != nil {
-		t.Fatalf("mmapRing: %v", err)
+func TestNewZCRXReceiverChunkSizeGate(t *testing.T) {
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
+	ur := newTestIoUring(t, func(p *ioUringParams) {
+		p.flags = IORING_SETUP_CQE32 | IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN | IORING_SETUP_NO_SQARRAY
+	})
+	ring := &Uring{ioUring: ur}
+	query, err := ring.QueryZCRX()
+	if err != nil && !errors.Is(err, ErrNotSupported) {
+		t.Fatal(err)
 	}
-	defer munmapRing(ring, size)
-	*(*byte)(ring) = 0xa5
+
+	// Linux rejects queue -1 before attaching a device. This distinguishes a
+	// registration attempt from an unsupported chunk size on an ordinary host.
+	page := os.Getpagesize()
+	cfg := ZCRXConfig{IfName: "lo", RxQueue: math.MaxUint32, AreaSize: 4 * page, RqEntries: 4}
+	pool := NewContextPools(1)
+	for _, chunk := range []int{0, page} {
+		cfg.ChunkSize = chunk
+		receiver, err := NewZCRXReceiver(ring, pool, cfg)
+		if receiver != nil {
+			t.Fatalf("ChunkSize %d: unexpected receiver", chunk)
+		}
+		if query == nil || query.NrCtrlOpcodes == 0 || (chunk != 0 && query.Features&ZCRX_FEATURE_RX_PAGE_SIZE == 0) {
+			if !errors.Is(err, ErrNotSupported) {
+				t.Fatalf("ChunkSize %d: got %v, want ErrNotSupported", chunk, err)
+			}
+		} else if !errors.Is(err, ErrInvalidParam) && !errors.Is(err, ErrPermission) {
+			t.Fatalf("ChunkSize %d: got %v, want rejected queue or permission denied", chunk, err)
+		}
+	}
 }
 
 func TestZCRXReceiverRetainsIdentityUntilCancelCompletion(t *testing.T) {
