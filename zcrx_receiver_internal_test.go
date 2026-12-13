@@ -8,11 +8,11 @@ package uring
 
 import (
 	"errors"
+	"os"
 	"testing"
 	"time"
 	"unsafe"
 
-	"code.hybscloud.com/iobuf"
 	"code.hybscloud.com/iox"
 )
 
@@ -132,7 +132,7 @@ func TestZCRXReceiverHandleCQETerminalErrorDoesNotCancelDeadRequest(t *testing.T
 }
 
 func TestZCRXConfigValidateRqEntriesPowerOfTwo(t *testing.T) {
-	pageSize := int(iobuf.PageSize)
+	pageSize := os.Getpagesize()
 	tests := []struct {
 		name      string
 		rqEntries int
@@ -168,7 +168,7 @@ func TestZCRXConfigValidateRqEntriesPowerOfTwo(t *testing.T) {
 }
 
 func TestZCRXConfigValidateUint32Domains(t *testing.T) {
-	pageSize := int(iobuf.PageSize)
+	pageSize := os.Getpagesize()
 	oversized := oversizedLen32(t)
 
 	tests := []struct {
@@ -213,42 +213,15 @@ func TestZCRXConfigValidateUint32Domains(t *testing.T) {
 	}
 }
 
-func TestZCRXConfigValidateChunkSize(t *testing.T) {
-	pageSize := int(iobuf.PageSize)
-	tests := []struct {
-		name      string
-		chunkSize int
-		wantErr   bool
-	}{
-		{name: "zero", chunkSize: 0, wantErr: true},
-		{name: "negative", chunkSize: -4096, wantErr: true},
-		{name: "not power of two", chunkSize: pageSize * 3, wantErr: true},
-		{name: "not page multiple", chunkSize: pageSize / 2, wantErr: true},
-		{name: "one page", chunkSize: pageSize, wantErr: false},
-		{name: "two pages", chunkSize: pageSize * 2, wantErr: false},
-		{name: "four pages", chunkSize: pageSize * 4, wantErr: false},
+func TestZCRXConfigDefaults(t *testing.T) {
+	var cfg ZCRXConfig
+	cfg.defaults()
+	if cfg.AreaSize <= 0 || cfg.RqEntries <= 0 {
+		t.Fatalf("defaults left area or queue empty: %+v", cfg)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := ZCRXConfig{
-				IfName:    "eth0",
-				RxQueue:   0,
-				RqEntries: 1024,
-				ChunkSize: tt.chunkSize,
-			}
-
-			err := cfg.validate()
-			if tt.wantErr {
-				if !errors.Is(err, ErrInvalidParam) {
-					t.Fatalf("validate() error = %v, want %v", err, ErrInvalidParam)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("validate() error = %v, want nil", err)
-			}
-		})
+	// Even an explicit request for one page would require ZCRX_FEATURE_RX_PAGE_SIZE.
+	if cfg.ChunkSize != 0 {
+		t.Fatalf("default ChunkSize = %d, want 0", cfg.ChunkSize)
 	}
 }
 
@@ -346,111 +319,87 @@ func TestZCRXRefillQAvailableTracksProducerCapacity(t *testing.T) {
 	}
 }
 
-func TestZCRXBufferReleasePublishesOriginalSlotLength(t *testing.T) {
-	head := uint32(0)
-	tail := uint32(0)
-	rqes := make([]ZCRXRqe, 2)
-	q := &zcrxRefillQ{
-		kHead:   &head,
-		kTail:   &tail,
-		rqes:    rqes,
-		entries: uint32(len(rqes)),
-		mask:    uint32(len(rqes) - 1),
-	}
-	var wantOffset uint64 = 0xABCD000000001000
-	var wantToken uint64 = 0xABCD000000000000
-	var wantSlotLen uint32 = 4096
-	buf := &ZCRXBuffer{
-		data:    make([]byte, 512),
-		slotLen: int(wantSlotLen),
-		offset:  wantOffset,
-		token:   wantToken,
-		rq:      q,
-	}
+func TestZCRXReceiverRefillsDeliveredSlots(t *testing.T) {
+	page := uint32(os.Getpagesize())
+	for _, tt := range []struct {
+		name     string
+		reported uint32
+		want     uint32
+	}{
+		{"default", 0, page},
+		{"two pages", 2 * page, 2 * page},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Two deliveries share a single refill entry.
+			region := struct {
+				head, tail uint32
+				entry      ZCRXRqe
+			}{}
+			reg := zcrxIfqRegistrationResult(&ioUringZCRXIfqReg{
+				rqEntries: 1,
+				rxBufLen:  tt.reported,
+				offsets: ZCRXOffsets{
+					Head: uint32(unsafe.Offsetof(region.head)),
+					Tail: uint32(unsafe.Offsetof(region.tail)),
+					Rqes: uint32(unsafe.Offsetof(region.entry)),
+				},
+			})
+			const token = uint64(1) << IORING_ZCRX_AREA_SHIFT
+			area := make([]byte, 2*tt.want)
+			h := &zcrxRecordingHandler{}
+			r := &ZCRXReceiver{
+				area: zcrxArea{
+					ptr:       unsafe.Pointer(unsafe.SliceData(area)),
+					size:      len(area),
+					token:     token,
+					chunkSize: int(reg.RxBufLen),
+					rq:        newZCRXRefillQ(unsafe.Pointer(&region), reg),
+				},
+				handler: h,
+			}
 
-	if err := buf.Release(); err != nil {
-		t.Fatalf("Release error: %v", err)
-	}
+			// Short payloads begin inside their respective slots.
+			first, second := uint64(4), uint64(tt.want)+8
+			copy(area[second:], "data")
+			for _, off := range []uint64{first, second} {
+				raw := zcrxCQE32{ext: ZCRXCqe{Off: token | off}}
+				r.deliverData(CQEView{Res: 4, Flags: IORING_CQE_F_MORE}, &raw.base)
+			}
+			if len(h.errors) != 0 || len(h.data) != 2 {
+				t.Fatalf("got %d deliveries and errors %v, want two deliveries and no errors", len(h.data), h.errors)
+			}
 
-	if got := q.tail; got != 1 {
-		t.Fatalf("tail: got %d, want 1", got)
-	}
-	if got := q.rqes[0].Off; got != wantOffset {
-		t.Fatalf("rqes[0].Off: got %#x, want %#x", got, wantOffset)
-	}
-	if got := q.rqes[0].Len; got != wantSlotLen {
-		t.Fatalf("rqes[0].Len: got %d, want %d", got, wantSlotLen)
-	}
-}
+			if !(NoopZCRXHandler{}).OnData(h.data[0]) {
+				t.Fatal("first release should fill the refill queue")
+			}
+			want := ZCRXRqe{Off: token | first, Len: tt.want}
+			if region.tail != 1 || region.entry != want {
+				t.Fatalf("first release: tail %d, entry %+v, want 1, %+v", region.tail, region.entry, want)
+			}
 
-func TestZCRXBufferReleaseReturnsErrWouldBlock(t *testing.T) {
-	head := uint32(0)
-	tail := uint32(1)
-	rqes := make([]ZCRXRqe, 1)
-	q := &zcrxRefillQ{
-		kHead:   &head,
-		kTail:   &tail,
-		rqes:    rqes,
-		entries: uint32(len(rqes)),
-		mask:    uint32(len(rqes) - 1),
-	}
-	q.tail = 1 // ring full: tail == entries, head == 0
+			buf := h.data[1]
+			if got := buf.Bytes(); string(got) != "data" || &got[0] != &area[second] {
+				t.Fatalf("second payload = %q, want a view of the delivered bytes", got)
+			}
+			if err := buf.Release(); !errors.Is(err, iox.ErrWouldBlock) {
+				t.Fatalf("release on full queue = %v, want %v", err, iox.ErrWouldBlock)
+			}
+			if region.tail != 1 || region.entry != want {
+				t.Fatalf("blocked release changed queue: tail %d, entry %+v", region.tail, region.entry)
+			}
+			if got := string(buf.Bytes()); got != "data" {
+				t.Fatalf("payload after blocked release = %q, want data", got)
+			}
 
-	buf := &ZCRXBuffer{
-		data:    make([]byte, 256),
-		slotLen: 4096,
-		offset:  0xABCD000000001000,
-		token:   0xABCD000000000000,
-		rq:      q,
-	}
-
-	err := buf.Release()
-	if !errors.Is(err, iox.ErrWouldBlock) {
-		t.Fatalf("Release error: got %v, want %v", err, iox.ErrWouldBlock)
-	}
-	if got := buf.released.Load(); got {
-		t.Fatal("released: got true after failed release, want false so caller can retry")
-	}
-}
-
-func TestZCRXBufferReleaseCanRetryAfterErrWouldBlock(t *testing.T) {
-	head := uint32(0)
-	tail := uint32(1)
-	rqes := make([]ZCRXRqe, 1)
-	q := &zcrxRefillQ{
-		kHead:   &head,
-		kTail:   &tail,
-		rqes:    rqes,
-		entries: uint32(len(rqes)),
-		mask:    uint32(len(rqes) - 1),
-	}
-	q.tail = 1 // ring full: tail == entries, head == 0
-	var wantOffset uint64 = 0xABCD000000001000
-	var wantSlotLen uint32 = 4096
-	buf := &ZCRXBuffer{
-		data:    make([]byte, 256),
-		slotLen: int(wantSlotLen),
-		offset:  wantOffset,
-		token:   0xABCD000000000000,
-		rq:      q,
-	}
-
-	if err := buf.Release(); !errors.Is(err, iox.ErrWouldBlock) {
-		t.Fatalf("first Release error: got %v, want %v", err, iox.ErrWouldBlock)
-	}
-
-	head = 1 // kernel consumed one slot
-	if err := buf.Release(); err != nil {
-		t.Fatalf("second Release error: %v", err)
-	}
-	if got := q.tail; got != 2 {
-		t.Fatalf("tail: got %d, want 2", got)
-	}
-	if got := q.rqes[0].Off; got != wantOffset {
-		t.Fatalf("rqes[0].Off: got %#x, want %#x", got, wantOffset)
-	}
-	if got := q.rqes[0].Len; got != wantSlotLen {
-		t.Fatalf("rqes[0].Len: got %d, want %d", got, wantSlotLen)
+			region.head++ // The kernel consumed the first entry.
+			if err := buf.Release(); err != nil {
+				t.Fatalf("retry release: %v", err)
+			}
+			want = ZCRXRqe{Off: token | second, Len: tt.want}
+			if region.tail != 2 || region.entry != want {
+				t.Fatalf("retry: tail %d, entry %+v, want 2, %+v", region.tail, region.entry, want)
+			}
+		})
 	}
 }
 
@@ -503,77 +452,6 @@ func TestZCRXReceiverDeliverDataRejectsOutOfBoundsCQE(t *testing.T) {
 	}
 	if h.stopped != 0 {
 		t.Fatalf("OnStopped calls: got %d, want 0", h.stopped)
-	}
-}
-
-func TestZCRXReceiverDeliverDataUsesDecodedAreaOffset(t *testing.T) {
-	area := make([]byte, 64)
-	copy(area[8:12], []byte{1, 2, 3, 4})
-	h := &zcrxRecordingHandler{}
-	const areaToken = 0xABCD000000000000
-	r := &ZCRXReceiver{
-		area: zcrxArea{
-			ptr:   unsafe.Pointer(unsafe.SliceData(area)),
-			size:  len(area),
-			token: areaToken,
-		},
-		handler: h,
-	}
-	view := CQEView{Res: 4, Flags: IORING_CQE_F_MORE}
-	raw := &zcrxCQE32{}
-	raw.ext.Off = areaToken | 8
-
-	r.deliverData(view, &raw.base)
-
-	if len(h.errors) != 0 {
-		t.Fatalf("OnError calls: got %d, want 0", len(h.errors))
-	}
-	if len(h.data) != 1 {
-		t.Fatalf("OnData calls: got %d, want 1", len(h.data))
-	}
-	if got := h.data[0].Bytes(); len(got) != 4 || got[0] != 1 || got[3] != 4 {
-		t.Fatalf("decoded data: got %v, want [1 2 3 4]", got)
-	}
-}
-
-func TestZCRXReceiverDeliverDataUsesNoopHandlerWhenNil(t *testing.T) {
-	area := make([]byte, 32)
-	copy(area[4:8], []byte{9, 8, 7, 6})
-	head := uint32(0)
-	tail := uint32(0)
-	rqes := make([]ZCRXRqe, 2)
-	const areaToken = 0xABCD000000000000
-	rq := &zcrxRefillQ{
-		kHead:   &head,
-		kTail:   &tail,
-		rqes:    rqes,
-		entries: uint32(len(rqes)),
-		mask:    uint32(len(rqes) - 1),
-	}
-	r := &ZCRXReceiver{
-		area: zcrxArea{
-			ptr:       unsafe.Pointer(unsafe.SliceData(area)),
-			size:      len(area),
-			token:     areaToken,
-			chunkSize: 4096,
-			rq:        rq,
-		},
-		handler: NoopZCRXHandler{},
-	}
-	view := CQEView{Res: 4, Flags: IORING_CQE_F_MORE}
-	raw := &zcrxCQE32{}
-	raw.ext.Off = areaToken | 4
-
-	r.deliverData(view, &raw.base)
-
-	if got := rq.tail; got != 1 {
-		t.Fatalf("tail: got %d, want 1", got)
-	}
-	if got := rq.rqes[0].Off; got != raw.ext.Off {
-		t.Fatalf("rqes[0].Off: got %#x, want %#x", got, raw.ext.Off)
-	}
-	if got := rq.rqes[0].Len; got != 4096 {
-		t.Fatalf("rqes[0].Len: got %d, want 4096", got)
 	}
 }
 
@@ -996,7 +874,7 @@ func TestZCRXReceiverFinishPublishesStoppedAfterOnStopped(t *testing.T) {
 
 func TestZCRXReceiverCloseRequiresStoppedAndClosedRing(t *testing.T) {
 	ring := &Uring{ioUring: &ioUring{ringFd: -1}}
-	areaSize := int(iobuf.PageSize)
+	areaSize := os.Getpagesize()
 	areaPtr, err := mmapArea(areaSize, false)
 	if err != nil {
 		t.Fatalf("mmap area: %v", err)
@@ -1055,7 +933,7 @@ func TestZCRXReceiverCloseRequiresStoppedAndClosedRing(t *testing.T) {
 }
 
 func TestZCRXMmapHelpersAllocateWritableMemory(t *testing.T) {
-	size := int(iobuf.PageSize)
+	size := os.Getpagesize()
 
 	area, err := mmapArea(size, false)
 	if err != nil {

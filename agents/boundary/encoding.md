@@ -110,6 +110,6 @@ If remapping fails after Linux commits the resize, `uring` closes the ring. [Fai
 - For synchronous `RegisterFilesUpdate`, validate a nonempty range against table capacity and reject descriptors below `-1`. Linux owns slot contents. Return its processed count. [Partial updates and first-entry failures](files.md#updating-slots)
 - Clone buffers from a known source registration and preserve the destination's local view. A registered-ring index names a task-local binding; retain that task/source correspondence.
 - NAPI unregister uses `nr_args=1`; ZCRX control uses `nr_args=0`. Do not infer one registration's calling convention from another.
-- Keep registered storage live through all kernel access and unregister/teardown. ZCRX refills must originate from delivered references; receive page size requires explicit feature support.
+- Keep registered storage live through all kernel access and unregister/teardown. Refill ZCRX only from delivered references. A zero `ChunkSize` requests the system page size. Every explicit size requires `ZCRX_FEATURE_RX_PAGE_SIZE`, even one system page. [Registration](../../interface_linux.go#L1285-L1310)
 
 Sources: [operation encoding](../../operations_linux.go), [public wrappers](../../interface_linux.go), [ring setup and registration](../../io_uring_linux.go), [submission retention](../../submit_state.go), [kernel sources](../references.md). Validate applicable boundary cases and failure paths under [verification](../verify.md).

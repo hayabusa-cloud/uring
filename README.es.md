@@ -620,7 +620,9 @@ Para el `Send` de esta secuencia, active `NotifySucceed` y deje `IOSQE_CQE_SKIP_
 
 `ZCRXReceiver` gestiona la recepción de copia cero desde una cola RX de hardware de NIC mediante `io_uring`.
 
-`NewZCRXReceiver` está preparado para rings con CQE de 32 bytes (`IORING_SETUP_CQE32`). La superficie actual de `Options` no expone esa marca de configuración, de modo que este constructor devuelve `ErrNotSupported` para los rings creados por la ruta estándar de `New`. Hasta que se exponga una ruta de configuración CQE32, esta sección documenta el contrato de frontera del receptor y no una receta pública ejecutable.
+El ciclo de vida descrito a continuación requiere CQE de 32 bytes (`IORING_SETUP_CQE32`). `Options` no expone esta opción. En los rings creados con `New`, `NewZCRXReceiver` devuelve `ErrInvalidParam` si falla la validación de `ZCRXConfig` y `ErrNotSupported` en caso contrario.
+
+Deje `ChunkSize` en cero para solicitar el tamaño de página del sistema. Un tamaño explícito requiere `ZCRX_FEATURE_RX_PAGE_SIZE` y debe ser una potencia de dos igual o superior al tamaño de página del sistema.
 
 ### Ciclo de vida
 

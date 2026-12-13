@@ -2075,28 +2075,26 @@ func TestRegisterZCRXIfqRequiresAdvertisedRxBufferLength(t *testing.T) {
 }
 
 func TestZCRXIfqRegistrationResultPreservesKernelMutations(t *testing.T) {
+	page := uint32(os.Getpagesize())
 	reg := ioUringZCRXIfqReg{
-		rqEntries: 3,
-		offsets: ZCRXOffsets{
-			Head: 64,
-			Tail: 128,
-			Rqes: 256,
-		},
-		zcrxID:   17,
-		rxBufLen: 8192,
+		rqEntries: 4,
+		offsets:   ZCRXOffsets{Head: 64, Tail: 128, Rqes: 256},
+		zcrxID:    17,
 	}
-
-	// Linux replaces the requested cardinality with the effective value.
-	reg.rqEntries = 4
-	got := zcrxIfqRegistrationResult(&reg)
 	want := ZCRXIfqRegistration{
 		ID:        17,
 		RqEntries: 4,
 		Offsets:   reg.offsets,
-		RxBufLen:  8192,
+		RxBufLen:  page,
 	}
-	if got != want {
-		t.Fatalf("registration result = %+v, want %+v", got, want)
+	if got := zcrxIfqRegistrationResult(&reg); got != want {
+		t.Fatalf("zero rx_buf_len: got %+v, want %+v", got, want)
+	}
+
+	reg.rxBufLen = 2 * page
+	want.RxBufLen = reg.rxBufLen
+	if got := zcrxIfqRegistrationResult(&reg); got != want {
+		t.Fatalf("explicit rx_buf_len: got %+v, want %+v", got, want)
 	}
 }
 

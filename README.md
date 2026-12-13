@@ -620,7 +620,9 @@ Enable `NotifySucceed` and leave `IOSQE_CQE_SKIP_SUCCESS` clear for the `Send` i
 
 `ZCRXReceiver` drives zero-copy receive from a NIC hardware RX queue through `io_uring`.
 
-`NewZCRXReceiver` is wired for rings with 32-byte CQEs (`IORING_SETUP_CQE32`). The current `Options` surface does not expose that setup flag, so this constructor returns `ErrNotSupported` for rings created through the standard `New` path. Until a CQE32 setup path is exposed, this section documents the receiver boundary contract rather than a runnable public setup recipe.
+The lifecycle below requires 32-byte CQEs (`IORING_SETUP_CQE32`). `Options` does not expose this flag. On rings created by `New`, `NewZCRXReceiver` returns `ErrInvalidParam` if `ZCRXConfig` fails validation and `ErrNotSupported` otherwise.
+
+Leave `ChunkSize` at zero to request the system page size. An explicit size must be a power of two at least as large as the system page size and requires `ZCRX_FEATURE_RX_PAGE_SIZE`.
 
 ### Lifecycle
 
