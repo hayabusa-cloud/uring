@@ -620,7 +620,9 @@ if err := ring.Receive(recvCtx, &clientFD, buf); err != nil {
 
 `ZCRXReceiver` は `io_uring` を通じて NIC ハードウェア RX キューからゼロコピー受信を行う仕組みを管理します。
 
-`NewZCRXReceiver` は 32 バイト CQE（`IORING_SETUP_CQE32`）で作成されたリング向けに用意されています。現在の `Options` はこの設定フラグを公開していないため、標準の `New` で作成したリングに対してはこのコンストラクタは `ErrNotSupported` を返します。CQE32 の設定経路が公開されるまでは、この節は実行可能な公開セットアップ手順ではなく、レシーバの境界契約を説明するものです。
+以下のライフサイクルには 32 バイトの CQE（`IORING_SETUP_CQE32`）が必要です。`Options` ではこのフラグを指定できません。`New` で作成したリングでは、`NewZCRXReceiver` は `ZCRXConfig` の検証に失敗すると `ErrInvalidParam` を、検証に通ると `ErrNotSupported` を返します。
+
+システムのページサイズを使う場合は、`ChunkSize` をゼロのままにします。サイズを明示するには `ZCRX_FEATURE_RX_PAGE_SIZE` が必要です。システムのページサイズ以上の 2 の累乗を指定してください。
 
 ### ライフサイクル
 

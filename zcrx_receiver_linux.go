@@ -9,12 +9,12 @@ package uring
 import (
 	"fmt"
 	"math"
+	"os"
 	"sync"
 	"sync/atomic"
 	"unsafe"
 
 	"code.hybscloud.com/dwcas"
-	"code.hybscloud.com/iobuf"
 	"code.hybscloud.com/iofd"
 	"code.hybscloud.com/iox"
 	"code.hybscloud.com/sock"
@@ -27,11 +27,11 @@ type ZCRXConfig struct {
 	RxQueue      int    // NIC RX queue index. Required.
 	AreaSize     int    // Mapped receive area size in bytes.
 	RqEntries    int    // Refill queue entries. Must be power of 2.
-	ChunkSize    int    // Refill slot size. Must be a power-of-two multiple of page size.
+	ChunkSize    int    // Refill slot size in bytes. Zero requests the system page size.
 	UseHugePages bool   // Use huge pages for the area.
 }
 
-// defaults fills zero-valued fields with sensible defaults.
+// defaults leaves a zero ChunkSize for the kernel to select.
 func (c *ZCRXConfig) defaults() {
 	if c.AreaSize == 0 {
 		if c.UseHugePages {
@@ -42,9 +42,6 @@ func (c *ZCRXConfig) defaults() {
 	}
 	if c.RqEntries == 0 {
 		c.RqEntries = ioUringDefaultEntries
-	}
-	if c.ChunkSize == 0 {
-		c.ChunkSize = int(iobuf.PageSize)
 	}
 }
 
@@ -62,8 +59,7 @@ func (c *ZCRXConfig) validate() error {
 	if c.RqEntries <= 0 || uint(c.RqEntries) > math.MaxUint32 || c.RqEntries&(c.RqEntries-1) != 0 {
 		return ErrInvalidParam
 	}
-	pageSize := int(iobuf.PageSize)
-	if c.ChunkSize <= 0 || uint(c.ChunkSize) > math.MaxUint32 || c.ChunkSize&(c.ChunkSize-1) != 0 || c.ChunkSize%pageSize != 0 {
+	if n := c.ChunkSize; n != 0 && (n < os.Getpagesize() || uint(n) > math.MaxUint32 || n&(n-1) != 0) {
 		return ErrInvalidParam
 	}
 	return nil
@@ -241,10 +237,11 @@ var zcrxAsyncCancelByUserData = func(ring *Uring, ctx SQEContext, userData uint6
 }
 
 // NewZCRXReceiver creates a ZCRX receiver.
+// An explicit ChunkSize requires ZCRX_FEATURE_RX_PAGE_SIZE and must be
+// a power of two at least as large as the system page size.
 // The refill queue starts empty; ZCRXBuffer.Release returns delivered buffers to the kernel.
 // Returns ErrNotSupported if ZCRX is unavailable.
 func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXReceiver, error) {
-	requestedChunkSize := cfg.ChunkSize
 	cfg.defaults()
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -273,7 +270,7 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 		return nil, err
 	}
 
-	pageSize := int(iobuf.PageSize)
+	pageSize := os.Getpagesize()
 	rqRingSize := cfg.RqEntries*int(unsafe.Sizeof(ZCRXRqe{})) + pageSize
 	rqRingSize = (rqRingSize + pageSize - 1) &^ (pageSize - 1)
 
@@ -294,17 +291,13 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 		Flags:    IORING_MEM_REGION_TYPE_USER,
 	}
 
-	rxBufLen := uint32(0)
-	if requestedChunkSize != 0 {
-		rxBufLen = uint32(cfg.ChunkSize)
-	}
 	registration, err := ring.registerZCRXIfqWithFeatures(
 		ifIndex,
 		uint32(cfg.RxQueue),
 		uint32(cfg.RqEntries),
 		&areaReg,
 		&regionDesc,
-		rxBufLen,
+		uint32(cfg.ChunkSize),
 		query.Features,
 	)
 	if err != nil {

@@ -620,7 +620,9 @@ Pour le `Send` de cette séquence, activez `NotifySucceed` et laissez `IOSQE_CQE
 
 `ZCRXReceiver` gère la réception sans copie depuis une file RX matérielle de NIC via `io_uring`.
 
-`NewZCRXReceiver` est prévu pour les rings créés avec des CQE de 32 octets (`IORING_SETUP_CQE32`). La surface `Options` actuelle n'expose pas ce fanion de configuration ; par conséquent, ce constructeur renvoie `ErrNotSupported` pour les rings créés via le chemin standard de `New`. Tant qu'un chemin de configuration CQE32 n'est pas exposé, cette section documente le contrat de frontière du récepteur plutôt qu'une recette publique exécutable.
+Le cycle de vie décrit ci-dessous nécessite des CQE de 32 octets (`IORING_SETUP_CQE32`). `Options` ne propose pas ce réglage. Sur les rings créés avec `New`, `NewZCRXReceiver` renvoie `ErrInvalidParam` si la validation de `ZCRXConfig` échoue et `ErrNotSupported` dans le cas contraire.
+
+Laissez `ChunkSize` à zéro pour demander la taille de page du système. Une taille explicite nécessite `ZCRX_FEATURE_RX_PAGE_SIZE` et doit être une puissance de deux supérieure ou égale à la taille de page du système.
 
 ### Cycle de vie
 

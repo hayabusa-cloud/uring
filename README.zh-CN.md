@@ -620,7 +620,9 @@ if err := ring.Receive(recvCtx, &clientFD, buf); err != nil {
 
 `ZCRXReceiver` 管理通过 `io_uring` 从 NIC 硬件 RX 队列进行的零拷贝接收。
 
-`NewZCRXReceiver` 面向以 32 字节 CQE（`IORING_SETUP_CQE32`）创建的 ring。当前 `Options` 尚未暴露该设置标志，因此通过标准 `New` 创建的 ring 会使该构造器返回 `ErrNotSupported`。在 CQE32 设置路径公开前，本节仅记录接收器的边界契约，而非可直接执行的公开设置流程。
+以下生命周期要求使用 32 字节的 CQE（`IORING_SETUP_CQE32`）。`Options` 尚不支持设置此标志。对于通过 `New` 创建的 ring，`NewZCRXReceiver` 会先校验 `ZCRXConfig`。校验失败时返回 `ErrInvalidParam`，通过时返回 `ErrNotSupported`。
+
+将 `ChunkSize` 保持为零即可请求系统页大小。显式指定大小需要 `ZCRX_FEATURE_RX_PAGE_SIZE` 支持，且指定值必须是大于或等于系统页大小的 2 的幂。
 
 ### 生命周期
 

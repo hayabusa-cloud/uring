@@ -8,11 +8,11 @@ package uring
 
 import (
 	"errors"
+	"os"
 	"testing"
 	"time"
 	"unsafe"
 
-	"code.hybscloud.com/iobuf"
 	"code.hybscloud.com/iox"
 )
 
@@ -132,7 +132,7 @@ func TestZCRXReceiverHandleCQETerminalErrorDoesNotCancelDeadRequest(t *testing.T
 }
 
 func TestZCRXConfigValidateRqEntriesPowerOfTwo(t *testing.T) {
-	pageSize := int(iobuf.PageSize)
+	pageSize := os.Getpagesize()
 	tests := []struct {
 		name      string
 		rqEntries int
@@ -168,7 +168,7 @@ func TestZCRXConfigValidateRqEntriesPowerOfTwo(t *testing.T) {
 }
 
 func TestZCRXConfigValidateUint32Domains(t *testing.T) {
-	pageSize := int(iobuf.PageSize)
+	pageSize := os.Getpagesize()
 	oversized := oversizedLen32(t)
 
 	tests := []struct {
@@ -213,42 +213,15 @@ func TestZCRXConfigValidateUint32Domains(t *testing.T) {
 	}
 }
 
-func TestZCRXConfigValidateChunkSize(t *testing.T) {
-	pageSize := int(iobuf.PageSize)
-	tests := []struct {
-		name      string
-		chunkSize int
-		wantErr   bool
-	}{
-		{name: "zero", chunkSize: 0, wantErr: true},
-		{name: "negative", chunkSize: -4096, wantErr: true},
-		{name: "not power of two", chunkSize: pageSize * 3, wantErr: true},
-		{name: "not page multiple", chunkSize: pageSize / 2, wantErr: true},
-		{name: "one page", chunkSize: pageSize, wantErr: false},
-		{name: "two pages", chunkSize: pageSize * 2, wantErr: false},
-		{name: "four pages", chunkSize: pageSize * 4, wantErr: false},
+func TestZCRXConfigDefaults(t *testing.T) {
+	var cfg ZCRXConfig
+	cfg.defaults()
+	if cfg.AreaSize <= 0 || cfg.RqEntries <= 0 {
+		t.Fatalf("defaults left area or queue empty: %+v", cfg)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := ZCRXConfig{
-				IfName:    "eth0",
-				RxQueue:   0,
-				RqEntries: 1024,
-				ChunkSize: tt.chunkSize,
-			}
-
-			err := cfg.validate()
-			if tt.wantErr {
-				if !errors.Is(err, ErrInvalidParam) {
-					t.Fatalf("validate() error = %v, want %v", err, ErrInvalidParam)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("validate() error = %v, want nil", err)
-			}
-		})
+	// Even an explicit request for one page would require ZCRX_FEATURE_RX_PAGE_SIZE.
+	if cfg.ChunkSize != 0 {
+		t.Fatalf("default ChunkSize = %d, want 0", cfg.ChunkSize)
 	}
 }
 
@@ -996,7 +969,7 @@ func TestZCRXReceiverFinishPublishesStoppedAfterOnStopped(t *testing.T) {
 
 func TestZCRXReceiverCloseRequiresStoppedAndClosedRing(t *testing.T) {
 	ring := &Uring{ioUring: &ioUring{ringFd: -1}}
-	areaSize := int(iobuf.PageSize)
+	areaSize := os.Getpagesize()
 	areaPtr, err := mmapArea(areaSize, false)
 	if err != nil {
 		t.Fatalf("mmap area: %v", err)
@@ -1055,7 +1028,7 @@ func TestZCRXReceiverCloseRequiresStoppedAndClosedRing(t *testing.T) {
 }
 
 func TestZCRXMmapHelpersAllocateWritableMemory(t *testing.T) {
-	size := int(iobuf.PageSize)
+	size := os.Getpagesize()
 
 	area, err := mmapArea(size, false)
 	if err != nil {
