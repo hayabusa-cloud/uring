@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -538,11 +539,10 @@ func (ur *ioUring) registerBufRingWithFlags(entries int, groupID, flags uint16, 
 			return nil, nil, 0, errFromErrno(errno)
 		}
 		r = (*ioUringBufRing)(ptr)
-		// backing is nil for mmap mode - kernel manages the memory
 		return r, nil, size, nil
 	} else {
-		// User allocates memory - keep the slice alive to prevent GC
-		backing = iobuf.AlignedMem(entries*int(unsafe.Sizeof(ioUringBuf{})), iobuf.PageSize)
+		// Linux requires a system page boundary even when iobuf.PageSize is smaller.
+		backing = iobuf.AlignedMem(entries*int(unsafe.Sizeof(ioUringBuf{})), uintptr(os.Getpagesize()))
 		// Direct conversion without going through uintptr to satisfy checkptr
 		r = (*ioUringBufRing)(unsafe.Pointer(unsafe.SliceData(backing)))
 		reg.ringAddr = uint64(uintptr(unsafe.Pointer(r)))

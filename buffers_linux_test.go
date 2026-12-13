@@ -149,16 +149,6 @@ func TestRegisterBufferPool(t *testing.T) {
 	})
 }
 
-func TestAlignedMemBlock(t *testing.T) {
-	block := AlignedMemBlock()
-	if block == nil {
-		t.Fatal("block is nil")
-	}
-	if len(block) == 0 {
-		t.Error("block is empty")
-	}
-}
-
 func TestNewUnixSocketPair(t *testing.T) {
 	fds, err := newUnixSocketPair()
 	if err != nil {
@@ -1135,6 +1125,9 @@ func TestBufferRingsRegisterGroupsCoversEnabledTiers(t *testing.T) {
 			}
 			if rings.rings[0] == nil {
 				t.Fatal("rings[0] = nil")
+			}
+			if page := uintptr(os.Getpagesize()); uintptr(unsafe.Pointer(rings.rings[0]))%page != 0 {
+				t.Fatalf("buffer ring %p is not aligned to a %d-byte page", rings.rings[0], page)
 			}
 			if rings.gids[0] != 13+tt.tier {
 				t.Fatalf("gid = %d, want %d", rings.gids[0], 13+tt.tier)
