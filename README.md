@@ -626,6 +626,8 @@ The dispatcher needs the receive offset in the second half of each CQE. The copi
 
 Leave `ChunkSize` at zero to request the system page size. An explicit size must be a power of two at least as large as the system page size and requires `ZCRX_FEATURE_RX_PAGE_SIZE`.
 
+With `UseHugePages`, set `AreaSize` to a multiple of the host’s default huge page size. This option leaves `ChunkSize` unchanged.
+
 ### Lifecycle
 
 1. `NewZCRXReceiver` checks kernel support with `QueryZCRX`, maps the receive area and refill ring, then registers the interface queue. Linux supplies the initial buffers. The refill ring starts empty.

@@ -626,6 +626,8 @@ if err := ring.Receive(recvCtx, &clientFD, buf); err != nil {
 
 将 `ChunkSize` 保持为零即可请求系统页大小。显式指定大小需要 `ZCRX_FEATURE_RX_PAGE_SIZE` 支持，且指定值必须是大于或等于系统页大小的 2 的幂。
 
+启用 `UseHugePages` 时，请将 `AreaSize` 设为主机默认大页大小的整数倍。此选项不会改变 `ChunkSize`。
+
 ### 生命周期
 
 1. `NewZCRXReceiver` 通过 `QueryZCRX` 检查内核支持情况，映射接收区域和补充 ring，然后注册接口队列。Linux 提供初始接收缓冲区。补充 ring 初始为空。

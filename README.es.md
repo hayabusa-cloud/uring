@@ -626,6 +626,8 @@ El despachador necesita el desplazamiento de los datos recibidos, situado en la 
 
 Deje `ChunkSize` en cero para solicitar el tamaño de página del sistema. Un tamaño explícito requiere `ZCRX_FEATURE_RX_PAGE_SIZE` y debe ser una potencia de dos igual o superior al tamaño de página del sistema.
 
+Con `UseHugePages`, elija para `AreaSize` un múltiplo del tamaño de página grande predeterminado del sistema. Esta opción no modifica `ChunkSize`.
+
 ### Ciclo de vida
 
 1. `NewZCRXReceiver` comprueba el soporte del kernel con `QueryZCRX`, mapea el área de recepción y el ring de reposición y luego registra la cola de la interfaz. Linux proporciona los búferes iniciales. El ring de reposición empieza vacío.

@@ -1147,3 +1147,17 @@ func TestZCRXReceiverRetainsIdentityUntilCancelCompletion(t *testing.T) {
 		})
 	}
 }
+
+func TestZCRXAreaRejectsPartialHugePage(t *testing.T) {
+	// One base page is shorter than a huge page, even without a reserved pool.
+	page := os.Getpagesize()
+	area := zcrxArea{size: page, ringSize: page}
+	t.Cleanup(area.unmap)
+	err := area.mapRegions(true)
+	if errors.Is(err, ErrPermission) || errors.Is(err, ErrNotSupported) || errors.Is(err, ErrNoDevice) {
+		t.Skipf("hugetlb memfd unavailable: %v", err)
+	}
+	if !errors.Is(err, ErrInvalidParam) || area.ptr != nil || area.ringPtr != nil {
+		t.Fatalf("partial huge page: area %+v, error %v, want no mappings and ErrInvalidParam", area, err)
+	}
+}

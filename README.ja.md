@@ -626,6 +626,8 @@ if err := ring.Receive(recvCtx, &clientFD, buf); err != nil {
 
 システムのページサイズを使う場合は、`ChunkSize` をゼロのままにします。サイズを明示するには `ZCRX_FEATURE_RX_PAGE_SIZE` が必要です。システムのページサイズ以上の 2 の累乗を指定してください。
 
+`UseHugePages` を有効にする場合は、`AreaSize` をホストのデフォルトの Huge Page サイズの倍数に設定します。`ChunkSize` はこの設定の影響を受けません。
+
 ### ライフサイクル
 
 1. `NewZCRXReceiver` は `QueryZCRX` でカーネルの対応状況を確認し、受信領域と補充リングをマッピングしてからインターフェースキューを登録する。初期受信バッファは Linux が供給し、補充リングは空の状態で始まる。

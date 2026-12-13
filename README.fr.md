@@ -626,6 +626,8 @@ La distribution nécessite le décalage des données reçues, situé dans la sec
 
 Laissez `ChunkSize` à zéro pour demander la taille de page du système. Une taille explicite nécessite `ZCRX_FEATURE_RX_PAGE_SIZE` et doit être une puissance de deux supérieure ou égale à la taille de page du système.
 
+Avec `UseHugePages`, choisissez pour `AreaSize` un multiple de la taille par défaut des pages géantes du système. Cette option laisse `ChunkSize` inchangé.
+
 ### Cycle de vie
 
 1. `NewZCRXReceiver` vérifie la prise en charge par le noyau avec `QueryZCRX`, mappe la zone de réception et le ring de remplissage, puis enregistre la file de l’interface. Linux fournit les tampons initiaux. Le ring de remplissage est vide au départ.

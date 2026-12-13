@@ -25,10 +25,10 @@ import (
 type ZCRXConfig struct {
 	IfName       string // Network interface name (e.g., "eth0"). Required.
 	RxQueue      int    // NIC RX queue index. Required.
-	AreaSize     int    // Mapped receive area size in bytes.
+	AreaSize     int    // Receive area bytes. With UseHugePages, use a multiple of the default huge page size.
 	RqEntries    int    // Refill queue entries. Must be power of 2.
 	ChunkSize    int    // Refill slot size in bytes. Zero requests the system page size.
-	UseHugePages bool   // Use huge pages for the area.
+	UseHugePages bool   // Back the area with a temporary hugetlb memfd.
 }
 
 // defaults leaves a zero ChunkSize for the kernel to select.
@@ -587,14 +587,26 @@ func (a *zcrxArea) mapRegions(hugePages bool) error {
 
 // mmapZCRXRegion allocates shared memory for a ZCRX mapping.
 func mmapZCRXRegion(size int, hugePages bool) (unsafe.Pointer, error) {
-	const mapHugeTLB = 0x040000
 	flags := uintptr(zcall.MAP_SHARED | zcall.MAP_ANONYMOUS)
+	fd := ^uintptr(0)
 	if hugePages {
-		flags |= mapHugeTLB
+		// Anonymous hugetlb mmap rounds up, but munmap needs the exact length.
+		// Let hugetlbfs reject a partial huge page before acquiring the mapping.
+		name := unsafe.StringData("uring-zcrx\x00")
+		var errno uintptr
+		fd, errno = zcall.MemfdCreate(unsafe.Pointer(name), zcall.MFD_HUGETLB|zcall.MFD_CLOEXEC|zcall.MFD_NOEXEC_SEAL)
+		if errno != 0 {
+			return nil, errFromErrno(errno)
+		}
+		defer zcall.Close(fd)
+		if _, errno = zcall.Syscall4(zcall.SYS_FTRUNCATE, fd, uintptr(size), 0, 0); errno != 0 {
+			return nil, errFromErrno(errno)
+		}
+		flags = zcall.MAP_SHARED
 	}
 	prot := uintptr(zcall.PROT_READ | zcall.PROT_WRITE)
 
-	ptr, errno := zcall.Mmap(nil, uintptr(size), prot, flags, ^uintptr(0), 0)
+	ptr, errno := zcall.Mmap(nil, uintptr(size), prot, flags, fd, 0)
 	if errno != 0 {
 		return nil, errFromErrno(errno)
 	}
