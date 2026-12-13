@@ -268,8 +268,8 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 	if err != nil {
 		return nil, err
 	}
-	area, err := mapZCRXArea(cfg, query)
-	if err != nil {
+	area := zcrxArea{size: cfg.AreaSize, ringSize: query.refillSize(cfg.RqEntries)}
+	if err := area.mapRegions(cfg.UseHugePages); err != nil {
 		return nil, err
 	}
 
@@ -297,15 +297,20 @@ func NewZCRXReceiver(ring *Uring, pool *ContextPools, cfg ZCRXConfig) (*ZCRXRece
 		return nil, err
 	}
 
-	area.token = areaReg.RqAreaToken
-	area.chunkSize = int(registration.RxBufLen)
-	area.rq = newZCRXRefillQ(area.ringPtr, registration)
+	return area.newReceiver(ring, pool, areaReg.RqAreaToken, registration), nil
+}
+
+// newReceiver transfers the registered mappings to the receiver.
+func (a zcrxArea) newReceiver(ring *Uring, pool *ContextPools, token uint64, reg ZCRXIfqRegistration) *ZCRXReceiver {
+	a.token = token
+	a.chunkSize = int(reg.RxBufLen)
+	a.rq = newZCRXRefillQ(a.ringPtr, reg)
 	return &ZCRXReceiver{
 		ring:   ring,
 		pool:   pool,
-		zcrxID: registration.ID,
-		area:   area,
-	}, nil
+		zcrxID: reg.ID,
+		area:   a,
+	}
 }
 
 // Start submits the multishot ZCRX receive.
@@ -552,30 +557,32 @@ func (r *ZCRXReceiver) deliverError(err error) {
 	}
 }
 
-// mapZCRXArea maps the receive area and its refill queue.
-func mapZCRXArea(cfg ZCRXConfig, query *QueryZCRX) (zcrxArea, error) {
+func (q *QueryZCRX) refillSize(entries int) int {
 	// Entries follow the aligned header. Allow one page if the query omits the layout.
 	page := os.Getpagesize()
 	header := page
-	const layoutEnd = unsafe.Offsetof(query.RqHdrAlignment) + unsafe.Sizeof(query.RqHdrAlignment)
-	if query.ResultSize >= uint32(layoutEnd) && query.RqHdrAlignment != 0 {
-		mask := int(query.RqHdrAlignment) - 1
-		header = (int(query.RqHdrSize) + mask) &^ mask
+	const layoutEnd = unsafe.Offsetof(q.RqHdrAlignment) + unsafe.Sizeof(q.RqHdrAlignment)
+	if q.ResultSize >= uint32(layoutEnd) && q.RqHdrAlignment != 0 {
+		mask := int(q.RqHdrAlignment) - 1
+		header = (int(q.RqHdrSize) + mask) &^ mask
 	}
-	size := header + cfg.RqEntries*int(unsafe.Sizeof(ZCRXRqe{}))
-	area := zcrxArea{size: cfg.AreaSize, ringSize: (size + page - 1) &^ (page - 1)}
+	size := header + entries*int(unsafe.Sizeof(ZCRXRqe{}))
+	return (size + page - 1) &^ (page - 1)
+}
 
+// mapRegions maps the receive area and its refill queue as a pair.
+func (a *zcrxArea) mapRegions(hugePages bool) error {
 	var err error
-	area.ptr, err = mmapZCRXRegion(area.size, cfg.UseHugePages)
+	a.ptr, err = mmapZCRXRegion(a.size, hugePages)
 	if err != nil {
-		return zcrxArea{}, err
+		return err
 	}
-	area.ringPtr, err = mmapZCRXRegion(area.ringSize, false)
+	a.ringPtr, err = mmapZCRXRegion(a.ringSize, false)
 	if err != nil {
-		area.unmap()
-		return zcrxArea{}, err
+		a.unmap()
+		return err
 	}
-	return area, nil
+	return nil
 }
 
 // mmapZCRXRegion allocates shared memory for a ZCRX mapping.
