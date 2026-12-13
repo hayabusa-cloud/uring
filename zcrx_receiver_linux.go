@@ -457,8 +457,8 @@ func (r *ZCRXReceiver) retire() {
 	r.state.Store(zcrxStateStopped)
 }
 
-// Stopped reports whether terminal retirement is complete.
-// Close still requires the owning ring to have been stopped.
+// Stopped reports whether the receiver is idle or has finished retirement.
+// After Start succeeds, keep dispatching receive and cancellation CQEs until it returns true.
 func (r *ZCRXReceiver) Stopped() bool {
 	state := r.state.Load()
 	return state == zcrxStateIdle || state == zcrxStateStopped
@@ -467,7 +467,7 @@ func (r *ZCRXReceiver) Stopped() bool {
 // Close releases ZCRX resources after the receiver has retired and the owning
 // ring has been stopped. Returns iox.ErrWouldBlock while retirement is still
 // in flight or while the ring still owns the ZCRX IFQ registration.
-// Caller must drain all in-flight operations before calling Close.
+// Drain all in-flight operations and finish using all delivered buffers before calling Close.
 // Close is not safe for concurrent use.
 // Safe to call more than once; subsequent calls return nil.
 func (r *ZCRXReceiver) Close() error {

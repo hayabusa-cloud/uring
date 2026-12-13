@@ -620,24 +620,27 @@ Para el `Send` de esta secuencia, active `NotifySucceed` y deje `IOSQE_CQE_SKIP_
 
 `ZCRXReceiver` gestiona la recepción de copia cero desde una cola RX de hardware de NIC mediante `io_uring`.
 
-El ciclo de vida descrito a continuación requiere CQE de 32 bytes (`IORING_SETUP_CQE32`). `Options` no expone esta opción. En los rings creados con `New`, `NewZCRXReceiver` devuelve `ErrInvalidParam` si falla la validación de `ZCRXConfig` y `ErrNotSupported` en caso contrario.
+El receptor requiere un único emisor, ejecución diferida de tareas y CQE de 32 bytes (`IORING_SETUP_CQE32`). `Options` no expone esta opción. En los rings creados con `New`, `NewZCRXReceiver` devuelve `ErrInvalidParam` si falla la validación de `ZCRXConfig` y `ErrNotSupported` en caso contrario.
+
+El despachador necesita el desplazamiento de los datos recibidos, situado en la segunda mitad de cada CQE. Las copias que devuelven `Wait` y `WaitExtended` lo omiten.
 
 Deje `ChunkSize` en cero para solicitar el tamaño de página del sistema. Un tamaño explícito requiere `ZCRX_FEATURE_RX_PAGE_SIZE` y debe ser una potencia de dos igual o superior al tamaño de página del sistema.
 
 ### Ciclo de vida
 
-1. Con un ring habilitado para CQE32, cree el receptor con `NewZCRXReceiver`. El constructor registra la cola de interfaz ZCRX, mapea el área de recepción e inicializa un ring de reposición vacío. Linux proporciona los búferes de recepción iniciales; el ring de reposición devuelve los búferes entregados.
-2. Llame a `Start` para enviar la operación extendida `RECV_ZC` en el ring.
+1. `NewZCRXReceiver` comprueba el soporte del kernel con `QueryZCRX`, mapea el área de recepción y el ring de reposición y luego registra la cola de la interfaz. Linux proporciona los búferes iniciales. El ring de reposición empieza vacío.
+2. `Start` envía una operación multishot `RECV_ZC` con un contexto extendido. Mantenga el socket abierto hasta que el receptor termine de procesar sus CQE.
 3. En la ruta de despacho de CQE, los completados ZCRX se enrutan al `ZCRXHandler`:
     - `OnData` entrega un `ZCRXBuffer` que apunta al área mapeada por la NIC. Llame a `Release` al terminar; la publicación correcta en la cola de reposición devuelve el slot al kernel. Si devuelve `iox.ErrWouldBlock`, conserve el búfer y reintente la liberación más tarde en la ruta de CQE. Un búfer EOF de longitud cero no tiene identidad de reposición y se libera sin publicar una entrada. Devuelva `false` para solicitar una parada de mejor esfuerzo.
     - `OnError` entrega errores de CQE. Devuelva `false` para solicitar una parada de mejor esfuerzo.
-    - `OnStopped` se ejecuta una vez durante la retirada terminal, antes de que el estado pase a `Stopped`.
-4. Llame a `Stop` para enviar un async cancel. El receptor transita por `Stopping` → `Retiring` → `Stopped`.
-5. Consulte `Stopped` hasta que devuelva `true`, detenga el ring propietario y llame entonces a `Close` para liberar el área mapeada y el mapeo del ring de reposición.
+    - `OnStopped` se ejecuta una vez al procesar la CQE final de recepción. Puede quedar pendiente la CQE de cancelación.
+4. Para terminar la recepción antes de tiempo, llame a `Stop`. Siga despachando las CQE de recepción y la de cancelación, si la hay, a sus respectivos manejadores extendidos hasta que `Stopped()` devuelva `true`.
+5. Termine de usar todos los búferes entregados. Drene y detenga el ring propietario y luego llame a `Close` para liberar ambos mapeos.
 
 ### Máquina de estados
 
 ```
+Idle → Active → Retiring → Stopped
 Idle → Active → Stopping → Retiring → Stopped
 ```
 

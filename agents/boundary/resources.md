@@ -80,7 +80,9 @@ Each accepted send borrows its entire submitted range, including the unsent suff
 
 ### ZCRX refills
 
-Check ring setup and CQE format separately from kernel support. `NewZCRXReceiver` rounds the aligned header plus the entries up to a system page. It reserves one page for the header when `QueryZCRX` omits the layout. Use the offsets and entry count returned by registration to access the queue. [Mapping tests](../../zcrx_receiver_internal_test.go#L923)
+Check ring setup and dispatch separately from kernel support. `Options` cannot request `IORING_SETUP_CQE32`. The receiver needs the offset in the second half of the 32-byte CQE. Preserve the complete CQE when dispatching. The copies returned by `Wait` and `WaitExtended` omit the offset. [Receive handler](../../zcrx_receiver_linux.go#L495-L516) · [CQEView](../../cqe_view_unix.go#L56-L65) · [ExtCQE](../../cqe_extended_unix.go#L17-L29)
+
+`NewZCRXReceiver` maps the receive area and refill ring before registration. It rounds the aligned header plus the entries up to a system page. It reserves one page for the header when `QueryZCRX` omits the layout. Use the offsets and entry count returned by registration to access the queue. [Mapping tests](../../zcrx_receiver_internal_test.go#L923)
 
 The refill ring starts empty. Return only kernel-delivered references. `ZCRXBuffer.Len()` reports the payload length. Even for a short payload, the refill entry carries the delivered offset and the full slot length from `ZCRXIfqRegistration.RxBufLen`.
 
@@ -106,7 +108,7 @@ Cancellation and timeout race with the original operation. Observe their results
 
 Call `Uring.Stop` on the serialized ring owner after draining accepted work, reaping outstanding CQEs and quiescing subscriptions. It tears down the ring without driving pending closes or invoking terminal callbacks. [Ring teardown](../../io_uring_linux.go#L595-L611)
 
-`ZCRXReceiver.Stop` requests cancellation. Its `Close` releases the mapped area only after receiver retirement and owning-ring teardown.
+`ZCRXReceiver.Stop` requests cancellation. `Stopped()` tracks receiver retirement. The caller must also finish using all delivered buffers. Stop the owning ring before calling `ZCRXReceiver.Close` to unmap both regions. [Teardown](../../zcrx_receiver_linux.go#L453-L485)
 
 ### Managed Cancellation
 
