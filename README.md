@@ -5,24 +5,19 @@
 [![Codecov](https://codecov.io/gh/hayabusa-cloud/uring/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/uring)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Go package for the kernel-facing `io_uring` boundary on Linux 6.18+.
+Asynchronous file and socket I/O in Go with `io_uring` on Linux 6.18+.
 
 Language: **English** | [简体中文](./README.zh-CN.md) | [Español](./README.es.md) | [日本語](./README.ja.md) | [Français](./README.fr.md)
 
 ## Overview
 
-`uring` creates and starts Linux `io_uring` rings, prepares submission queue entries (SQEs), and copies completion queue entries (CQEs). It carries submission identity in `user_data` and provides buffer registration, multishot operations, and listener setup.
+Package `uring` lets Go programs submit asynchronous I/O requests through Linux `io_uring` and match each completion to its request.
 
-`uring` follows the proactor model. For a read, the caller publishes an SQE, Linux performs the I/O, and the caller reaps the CQE with `Wait`. The caller matches `user_data` before deciding whether to retry, cancel, or advance a session. A multishot subscription retains its pooled context through dispatch of the original terminal CQE and any queued cancellation CQE.
+In the proactor model, you submit an operation and collect its result later. When `Read` returns `nil`, the ring has published the request as a submission queue entry (SQE). Linux performs the read and posts the result in a completion queue entry (CQE). `Wait` copies available CQEs into a slice of `CQEView` values.
 
-`code.hybscloud.com/iox` describes nonblocking results. The count records work already done. `iox.ErrWouldBlock` means further progress needs readiness or capacity. An application can use `iox.ErrMore` when its logical operation remains active. [Outcome rules](./AGENTS.md#outcome-discipline)
+If you submit two independent reads, the second can finish first. Give each read a distinct `SQEContext`. The ring stores the context in the SQE’s `user_data` field, and Linux returns it in the CQE. Use `cqe.Context()` to find the right buffer before processing the result.
 
-The primary surfaces are:
-
-- `Uring`, the live ring handle and operation set
-- `SQEContext`, the submission context carried in `user_data`
-- `CQEView`, the copied completion descriptor returned by `Wait`
-- buffer provisioning through registered buffers and multi-size buffer groups
+The `Uring` type also supports registered buffers, buffer groups of different sizes, listener setup and multishot operations that can produce several completions from one request.
 
 ## Installation
 
@@ -50,15 +45,23 @@ Ring creation may return `ENOMEM`, `EPERM`, or `ENOSYS` depending on memlock lim
 
 ## Caller guide
 
-Start with the [file I/O example](./examples/file_io_test.go#L30) to drive a ring directly from `Start` through `Stop`. For a specific operation, follow the [caller guide](./agents/INDEX.md). The [package instructions](./AGENTS.md) summarize ownership and verification requirements.
+The [file I/O example](./examples/file_io_test.go#L30) shows how to drive a ring from `Start` through `Stop`. In the [mixed batch example](./examples/completion_test.go#L22), `Read` returns `nil` for a file opened only for writing. The matching CQE reports `-EBADF` in `Res`. `Wait` counts all CQEs it copies, including those for failed requests. Inspect every entry.
 
-A batch can accept a prefix and return `iox.ErrWouldBlock` for the rest. On a matching CQE, `Res` reports the operation result and `IORING_CQE_F_MORE` signals a possible successor. Only the caller’s protocol can interpret that flag as `iox.ErrMore`. Some errors follow a kernel effect. For example, a `MsgRingFD` source CQE can report `-EOVERFLOW` after the target file was installed. [File-transfer recovery](./agents/boundary/resources.md#inter-ring-file-transfers)
+In [`code.hybscloud.com/iox`](./AGENTS.md#outcome-discipline), `iox.ErrWouldBlock` means further progress requires readiness or capacity. Check the returned count first. If `Multicast` returns `(k, iox.ErrWouldBlock)`, the ring has accepted the first `k` targets. When capacity becomes available, retry only the remaining targets.
+
+On a multishot request, `IORING_CQE_F_MORE` indicates that further CQEs can follow. Your protocol determines whether to signal `iox.ErrMore` for an ongoing logical operation. A subscription retains its pooled context until you dispatch the original request’s final CQE and any queued cancellation CQE.
+
+Before retrying an operation, check which effects have already occurred. For example, `MsgRingFD` can report `-EOVERFLOW` on the source ring after installing the file on the target ring. See [file-transfer recovery](./agents/boundary/resources.md#inter-ring-file-transfers).
+
+[Guide by operation](./agents/INDEX.md) · [Ownership and verification](./AGENTS.md)
 
 ## Ring lifecycle
 
 `New` creates an unstarted ring and its context pools. With the default `MultiIssuers=false`, keep its owning goroutine locked to one OS thread from before `Start` through `Stop`. Call `Start` to register resources and enable submissions.
 
-This example reads into a ring-owned registered buffer whose address stays stable until `Stop`. Consume the bytes after completion and before reuse. `iox.IsWouldBlock` identifies no progress; use caller-owned `iox.Backoff` to keep waits CPU-friendly.
+In this example, `file` is open for reading. The ring owns the registered buffer and keeps its address stable until `Stop`. After a successful read, `handle` consumes the returned bytes before the buffer is reused.
+
+If `Wait` returns `(0, iox.ErrWouldBlock)`, no completion is available yet. Keep the file open and the buffer reserved. Use `iox.Backoff` to pause before calling `Wait` again. Do not resubmit the read.
 
 This example exits on unrecoverable errors with `log.Fatal`. Services must retain and drain pending requests before teardown.
 
@@ -118,9 +121,9 @@ if completionErr != nil {
 }
 ```
 
-`Wait` flushes pending submissions, then reaps completions. On single-issuer rings it also issues the kernel enter that keeps deferred task work moving once the SQ drains; the caller must serialize `Wait`, `WaitDirect`, and `WaitExtended` with other submit-state operations. `iox.IsWouldBlock(err)` means no completion is currently observable.
+`Wait` flushes pending submissions before collecting completions. With the default settings, it also calls `io_uring_enter` to advance deferred work even when the submission queue is empty. On a single-issuer ring, serialize `Wait`, `WaitDirect` and `WaitExtended` with other operations on submission state.
 
-`Start` and `Stop` form the ring lifecycle pair. `Stop` is idempotent and renders the ring permanently unusable; call it only after you have drained all in-flight operations, reaped outstanding CQEs, and quiesced live multishot subscriptions.
+Before calling `Stop`, end all multishot subscriptions, drain in-flight operations and dispatch all outstanding CQEs. `Stop` is idempotent and permanently closes the ring.
 
 ## Types and operations
 

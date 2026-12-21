@@ -16,6 +16,8 @@ Simplify state storage, retry and lifecycle transitions only when the resulting 
 
 Check the implementation against the chosen contract, including failed guards, exhausted capacity, unavailable features, partial admission, cancellation races and teardown. The [encoding](boundary/encoding.md), [resource](boundary/resources.md) and selected recipe supply concrete cases.
 
+For a caller combining the [six roles](runtime/INDEX.md), vary one condition at a time. A refused [send](runtime/cove.md#guard-a-send) leaves the bytes unsent. An empty poll leaves the admitted request live. A blocked [receipt](recipes/protocol.md#deliver-a-write-receipt) leaves only local delivery pending. Check the bytes at the socket and the receipt count at the peer separately.
+
 ## Evidence
 
 | Artifact | Required checks |

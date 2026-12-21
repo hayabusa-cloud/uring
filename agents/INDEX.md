@@ -15,7 +15,8 @@ Read the [core contracts](core.md). Identify the request, caller decision and re
 |------|------------|
 | Drive a ring directly | [One-shot I/O](recipes/oneshot.md), [file write/read example](../examples/file_io_test.go#L30) |
 | Choose a command after startup | [Layout, opcode and target](boundary/encoding.md#setup-and-capabilities), [TCP example](../README.md#choosing-a-command-after-startup) |
-| Decide what to retry after would-block | [Submission or CQE](recipes/oneshot.md#admission), [local or backend refusal in takt](runtime/takt.md#drive-a-deferred-request), [blocked endpoint action](runtime/sess.md#outputs-and-ownership) |
+| Decide what to retry after would-block | [What remains pending](runtime/iox.md#what-wouldblock-leaves-pending), [submission or CQE](recipes/oneshot.md#admission), [loop admission](runtime/takt.md#drive-a-deferred-request), [endpoint retry](runtime/sess.md#outputs-and-ownership) |
+| Interpret More on a stream | [Event result and route lifetime](runtime/iox.md#what-more-keeps-live), [buffer ownership](recipes/buffers.md) |
 | Resize a live ring | [Resize requirements, effective sizes and failure](boundary/encoding.md#resize-a-live-ring) |
 | Add or repair an operation adapter | [SQE encoding](boundary/encoding.md), [submission](boundary/sqe-cqe.md#submission) |
 | Choose a wait, suppress success CQEs or dispatch a mixed CQ | [Wait modes](boundary/sqe-cqe.md#observation), [suppressed completions](boundary/sqe-cqe.md#suppressed-completions), [completion origin](boundary/sqe-cqe.md#completion-origin) |
@@ -35,7 +36,7 @@ Read the [core contracts](core.md). Identify the request, caller decision and re
 | Change zero-copy, cancellation, bundle or incremental buffers, CQ ownership or context packing | [Models, proofs and source mappings](../proofs/README.md) |
 | Rewrite or audit the guide | [Review the guide](#review-the-guide) |
 
-[Suspend once with kont](runtime/kont.md) · [Track receipt eligibility with tempo](runtime/tempo.md#track-a-write-receipt) · [Guard a native send with cove](runtime/cove.md#guard-a-send) · [Drive a backend or stream with takt](runtime/takt.md) · [Advance an endpoint with sess](runtime/sess.md)
+[Classify outcomes with iox](runtime/iox.md) · [Suspend once with kont](runtime/kont.md) · [Track receipt eligibility with tempo](runtime/tempo.md#track-a-write-receipt) · [Guard a native send with cove](runtime/cove.md#guard-a-send) · [Drive a backend or stream with takt](runtime/takt.md) · [Advance an endpoint with sess](runtime/sess.md)
 
 <a id="complete-the-task"></a>
 

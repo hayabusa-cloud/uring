@@ -24,7 +24,7 @@ Publishing an SQE admits the request. A full SQ refuses new work. Preserve a bat
 
 ## Observations
 
-Choose success reporting before submission when the result matters. Interpret `Res` by origin and opcode. A negative `MsgRing` value can be application data. For socket I/O, identify the transport. Advance a stream's byte offset by the matched positive send count. A UDP receive can fill its buffer on either an exact fit or truncation. `F_MORE` indicates that another CQE may follow. Preserve the API's `nil`, `iox.ErrWouldBlock`, `iox.ErrMore` and failure outcomes. [Completion dispatch](boundary/sqe-cqe.md#completion-origin) · [Datagram receives](boundary/protocols.md#datagram-receives)
+Choose success reporting before submission when the result matters. Interpret `Res` by origin and opcode. A negative `MsgRing` value can be application data. For socket I/O, identify the transport. Advance a stream's byte offset by the matched positive send count. A UDP receive can fill its buffer on either an exact fit or truncation. `F_MORE` indicates that another CQE may follow. Account for the count before classifying `nil`, `iox.ErrWouldBlock`, `iox.ErrMore` or failure. [Counts and control](runtime/iox.md) [Completion dispatch](boundary/sqe-cqe.md#completion-origin) · [Datagram receives](boundary/protocols.md#datagram-receives)
 
 An empty poll supplies no new result. When `Wait` returns `n > 0`, all `n` entries have left the CQ. If dispatch pauses, account for the unfinished action and every unhandled entry before reusing the destination. [Batch handling](boundary/sqe-cqe.md#batch-and-hot-path-obligations)
 

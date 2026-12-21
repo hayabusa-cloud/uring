@@ -5,24 +5,19 @@
 [![Codecov](https://codecov.io/gh/hayabusa-cloud/uring/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/uring)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Package Go pour l'interface noyau `io_uring` sous Linux 6.18+.
+E/S asynchrones sur fichiers et sockets en Go avec `io_uring` sous Linux 6.18 ou version ultérieure.
 
 Langue: [English](./README.md) | [简体中文](./README.zh-CN.md) | [Español](./README.es.md) | [日本語](./README.ja.md) | **Français**
 
 ## Vue d'ensemble
 
-`uring` crée et démarre les rings Linux `io_uring`, prépare les entrées de la file de soumission (SQE) et copie les entrées de la file de complétion (CQE). Il conserve l'identité de la soumission dans `user_data` et permet d'enregistrer des tampons, d'utiliser les opérations multishot et de configurer des sockets d'écoute.
+Le package `uring` permet aux programmes Go de soumettre des requêtes d’E/S asynchrones via `io_uring` sous Linux et d’associer chaque complétion à sa requête d’origine.
 
-`uring` suit le modèle Proactor. Pour une lecture, l’appelant publie une SQE, Linux effectue l’E/S et l’appelant recueille la CQE avec `Wait`. Il identifie la requête à l’aide de `user_data` avant de décider s’il doit réessayer, annuler ou faire avancer une session. Un abonnement multishot conserve son contexte issu du pool jusqu’au traitement de la CQE terminale de la requête initiale et de toute CQE d’annulation en attente.
+Dans le modèle Proactor, le programme soumet une opération et en récupère le résultat plus tard. Lorsque `Read` renvoie `nil`, le ring a publié la requête dans une entrée de la file de soumission (SQE). Linux effectue la lecture et inscrit le résultat dans une entrée de la file de complétion (CQE). `Wait` copie les CQE disponibles dans un slice de valeurs `CQEView`.
 
-`code.hybscloud.com/iox` décrit les résultats des opérations non bloquantes. Le nombre renvoyé indique la quantité de travail déjà effectuée. `iox.ErrWouldBlock` indique qu’il faut attendre que la ressource soit prête ou que de la capacité se libère. L’application peut utiliser `iox.ErrMore` si son opération logique reste active. [Interprétation des résultats](./AGENTS.md#outcome-discipline)
+Si vous soumettez deux lectures indépendantes, la seconde peut se terminer en premier. Attribuez à chacune un `SQEContext` distinct. Le ring stocke ce contexte dans le champ `user_data` de la SQE et Linux le renvoie dans la CQE. Utilisez `cqe.Context()` pour identifier le tampon correspondant avant de traiter le résultat.
 
-Les surfaces principales sont :
-
-- `Uring`, le handle du ring actif et son jeu d'opérations
-- `SQEContext`, le contexte de soumission transmis dans `user_data`
-- `CQEView`, le descripteur de complétion copié renvoyé par `Wait`
-- la fourniture de tampons, via tampons enregistrés et groupes de tampons multi-tailles
+Le type `Uring` permet aussi d’enregistrer des tampons, d’utiliser des groupes de tampons de différentes tailles, de configurer des sockets d’écoute et de lancer des opérations multishot qui peuvent produire plusieurs complétions pour une seule requête.
 
 ## Installation
 
@@ -50,15 +45,23 @@ La création du ring peut renvoyer `ENOMEM`, `EPERM` ou `ENOSYS` selon les limit
 
 ## Guide du code appelant
 
-L’[exemple d’E/S sur fichier](./examples/file_io_test.go#L30) montre comment piloter directement un ring de `Start` à `Stop`. Consultez le [guide du code appelant](./agents/INDEX.md) pour une opération précise et les [consignes du package](./AGENTS.md) pour les règles de propriété et de vérification.
+L’[exemple d’E/S sur fichier](./examples/file_io_test.go#L30) montre comment piloter un ring de `Start` à `Stop`. Dans l’[exemple de lot mêlant succès et échecs](./examples/completion_test.go#L22), `Read` renvoie `nil` pour un fichier ouvert en écriture seule. La CQE correspondante indique `-EBADF` dans `Res`. `Wait` compte toutes les CQE copiées, y compris celles des requêtes qui ont échoué. Examinez chaque entrée.
 
-Une soumission par lot peut accepter une partie des requêtes, puis renvoyer `iox.ErrWouldBlock` pour les suivantes. Dans la CQE correspondante, `Res` donne le résultat de l’opération et `IORING_CQE_F_MORE` indique qu’une autre CQE peut suivre pour la même requête. L’interprétation de ce drapeau comme `iox.ErrMore` dépend du protocole de l’appelant. Le noyau peut avoir effectué l’opération avant de signaler une erreur. Par exemple, la CQE source de `MsgRingFD` peut signaler `-EOVERFLOW` après l’installation du fichier dans le ring cible. [Reprise après un transfert de fichier](./agents/boundary/resources.md#inter-ring-file-transfers)
+Dans [`code.hybscloud.com/iox`](./AGENTS.md#outcome-discipline), `iox.ErrWouldBlock` indique qu’il faut attendre que la ressource soit prête ou que de la place se libère pour continuer. Vérifiez d’abord le nombre renvoyé. Si `Multicast` renvoie `(k, iox.ErrWouldBlock)`, le ring a accepté les envois vers les `k` premières destinations. Dès que de la place se libère, reprenez uniquement les envois vers les destinations restantes.
+
+Pour une requête multishot, `IORING_CQE_F_MORE` indique que d’autres CQE peuvent suivre. Le protocole de l’application détermine s’il convient d’utiliser `iox.ErrMore` pour signaler que l’opération logique se poursuit. L’abonnement conserve le contexte issu du pool jusqu’au traitement de la dernière CQE de la requête initiale et de toute CQE d’annulation en attente.
+
+Avant de relancer une opération, vérifiez les effets qu’elle a déjà produits. Par exemple, `MsgRingFD` peut signaler `-EOVERFLOW` sur le ring source après l’installation du fichier sur le ring cible. Consultez la section [Reprise après un transfert de fichier](./agents/boundary/resources.md#inter-ring-file-transfers).
+
+[Guide par opération](./agents/INDEX.md) · [Propriété et vérification](./AGENTS.md)
 
 ## Cycle de vie du ring
 
 `New` crée un ring non démarré et ses pools de contextes. Avec la valeur par défaut `MultiIssuers=false`, gardez la goroutine propriétaire attachée à un même thread du système depuis avant `Start` jusqu'à la fin de `Stop`. Appelez `Start` pour enregistrer les ressources et autoriser les soumissions.
 
-Cet exemple lit les données dans un tampon enregistré appartenant au ring, dont l'adresse reste stable jusqu'à `Stop`. Consommez les octets après la complétion et avant de réutiliser le tampon. `iox.IsWouldBlock` signale l'absence de progrès ; utilisez un `iox.Backoff` du côté appelant pour attendre sans solliciter inutilement le CPU.
+Dans cet exemple, `file` est ouvert en lecture. Le tampon enregistré appartient au ring et son adresse reste stable jusqu’à `Stop`. Si la lecture réussit, `handle` traite les octets lus avant la réutilisation du tampon.
+
+Si `Wait` renvoie `(0, iox.ErrWouldBlock)`, aucune complétion n’est encore disponible. Gardez le fichier ouvert et conservez le tampon. Après une pause avec `iox.Backoff`, rappelez `Wait` sans soumettre une nouvelle demande de lecture.
 
 Cet exemple termine le processus avec `log.Fatal` en cas d'erreur irrécupérable. Un service doit conserver les requêtes en cours et traiter toutes leurs complétions avant de détruire le ring.
 
@@ -118,9 +121,9 @@ if completionErr != nil {
 }
 ```
 
-`Wait` transmet les soumissions en attente, puis récolte les complétions. Sur un ring à émetteur unique, il effectue aussi l'entrée noyau qui fait avancer le travail différé une fois la SQ vide ; le code appelant doit sérialiser `Wait`, `WaitDirect` et `WaitExtended` avec les autres opérations sur l'état de soumission. `iox.IsWouldBlock(err)` indique qu'aucune complétion n'est actuellement observable.
+`Wait` transmet les requêtes en attente avant de recueillir les complétions. Avec les paramètres par défaut, cette méthode appelle aussi `io_uring_enter` pour faire avancer les traitements différés, même si la file de soumission est vide. Sur un ring à émetteur unique, sérialisez `Wait`, `WaitDirect` et `WaitExtended` avec les autres opérations qui accèdent à l’état de soumission.
 
-`Start` et `Stop` constituent la paire de cycle de vie du ring. `Stop` est idempotent et rend le ring définitivement inutilisable ; on ne doit donc l'appeler qu'après avoir drainé toutes les opérations en vol, récupéré les CQE en attente et arrêté les abonnements multishot encore actifs.
+Avant d’appeler `Stop`, mettez fin à tous les abonnements multishot, attendez la fin des opérations en cours et traitez toutes les CQE en attente. `Stop` est idempotent et ferme définitivement le ring.
 
 ## Types et opérations
 

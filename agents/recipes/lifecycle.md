@@ -42,7 +42,7 @@ watch := tempo.Both(terminalSeen{request: poll}, terminalSeen{request: cancel})
 
 Submit `ring.PollAddMultishot(poll, uring.EPOLLIN)`. Leave `IOSQE_CQE_SKIP_SUCCESS` clear on both requests. If `ring.AsyncCancel(cancel, poll.Raw())` is admitted, dispatch its reply and the poll's terminal CQE. Keep both identities reserved until those replies are routed. [Request identity](../boundary/sqe-cqe.md#request-identity)
 
-For each reaped CQE, assign `watch = watch.Step(cqe)` and dispatch its result. Readiness with `MORE` leaves the poll live. If the cancel reply arrives first, only `watch.Observe().Right` is true, whether cancellation succeeded or failed. Both fields together record that both terminal CQEs were observed. Release each resource at its own final use. [Temporal product](https://github.com/hayabusa-cloud/tempo/blob/v0.1.1/product.go#L21-L45)
+For each reaped CQE, assign `watch = watch.Step(cqe)` and dispatch its result. Readiness with `MORE` leaves the poll live. If the cancel reply arrives first, only `watch.Observe().Right` is true, whether cancellation succeeded or failed. Both fields together record that both terminal CQEs were observed. Release each resource at its own final use. [Temporal product](https://github.com/hayabusa-cloud/tempo/blob/v0.1.2/product.go#L21-L45)
 
 Keep results, failures, terminality, and releases distinct. Neither terminal callbacks nor empty CQ establish that all work ended. Continue required service/wakeup paths; caller no-progress waits use adaptive backoff.
 
