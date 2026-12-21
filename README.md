@@ -15,7 +15,7 @@ Package `uring` lets Go programs submit asynchronous I/O requests through Linux 
 
 In the proactor model, you submit an operation and collect its result later. When `Read` returns `nil`, the ring has published the request as a submission queue entry (SQE). Linux performs the read and posts the result in a completion queue entry (CQE). `Wait` copies available CQEs into a slice of `CQEView` values.
 
-If you submit two independent reads, the second can finish first. Give each read a distinct `SQEContext`. The ring stores the context in the SQE’s `user_data` field, and Linux returns it in the CQE. Use `cqe.Context()` to find the right buffer before processing the result.
+Two independent reads can finish in either order. Linux returns each SQE’s `user_data` in its CQE. To find the right buffer with `cqe.Context()`, choose `SQEContext` values that keep `user_data` distinct after `Read` sets the opcode. Otherwise, process the first CQE before submitting the second read.
 
 The `Uring` type also supports registered buffers, buffer groups of different sizes, listener setup and multishot operations that can produce several completions from one request.
 

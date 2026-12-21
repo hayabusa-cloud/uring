@@ -15,7 +15,7 @@ Go 程序可以使用 `uring` 包，通过 Linux 的 `io_uring` 提交异步 I/O
 
 在 Proactor 模型中，程序先提交操作，稍后再获取结果。`Read` 返回 `nil` 时，ring 已将请求发布到提交队列中，对应的条目称为 SQE。Linux 执行读取操作，将结果写入完成队列条目（CQE）。`Wait` 将当前可用的 CQE 复制到 `CQEView` 切片中。
 
-如果连续提交两个相互独立的读取请求，后提交的请求可能先完成。为每个请求指定不同的 `SQEContext`。ring 会将上下文写入 SQE 的 `user_data` 字段，Linux 再通过 CQE 原样返回该字段。处理结果前，先用 `cqe.Context()` 找到对应的缓冲区。
+如果连续提交两个相互独立的读取请求，后提交的请求可能先完成。Linux 会在 CQE 中原样返回对应 SQE 的 `user_data`。为两个请求选择 `SQEContext` 时，请确保 `Read` 设置操作码后，两者的 `user_data` 仍然不同。这样就能用 `cqe.Context()` 找到对应的缓冲区。如果两者相同，请先处理第一个请求的 CQE，再提交第二个请求。
 
 `Uring` 类型还支持缓冲区注册、不同尺寸的缓冲区组和监听套接字的初始化。使用 multishot 操作时，一个请求可以产生多个完成事件。
 

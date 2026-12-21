@@ -15,7 +15,7 @@ Le package `uring` permet aux programmes Go de soumettre des requêtes d’E/S a
 
 Dans le modèle Proactor, le programme soumet une opération et en récupère le résultat plus tard. Lorsque `Read` renvoie `nil`, le ring a publié la requête dans une entrée de la file de soumission (SQE). Linux effectue la lecture et inscrit le résultat dans une entrée de la file de complétion (CQE). `Wait` copie les CQE disponibles dans un slice de valeurs `CQEView`.
 
-Si vous soumettez deux lectures indépendantes, la seconde peut se terminer en premier. Attribuez à chacune un `SQEContext` distinct. Le ring stocke ce contexte dans le champ `user_data` de la SQE et Linux le renvoie dans la CQE. Utilisez `cqe.Context()` pour identifier le tampon correspondant avant de traiter le résultat.
+Deux lectures indépendantes peuvent se terminer dans n’importe quel ordre. Linux renvoie le champ `user_data` de chaque SQE dans la CQE correspondante. Pour retrouver le bon tampon avec `cqe.Context()`, choisissez les `SQEContext` de sorte que les valeurs de `user_data` restent distinctes une fois que `Read` a fixé l’opcode. Sinon, traitez la première CQE avant de soumettre la seconde lecture.
 
 Le type `Uring` permet aussi d’enregistrer des tampons, d’utiliser des groupes de tampons de différentes tailles, de configurer des sockets d’écoute et de lancer des opérations multishot qui peuvent produire plusieurs complétions pour une seule requête.
 
