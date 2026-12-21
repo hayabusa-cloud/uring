@@ -15,7 +15,7 @@ El paquete `uring` permite a los programas en Go enviar solicitudes de E/S asín
 
 En el modelo Proactor, el programa solicita una operación y recoge el resultado más tarde. Cuando `Read` devuelve `nil`, el ring ya ha publicado la solicitud como una entrada de la cola de envío (SQE). Linux realiza la lectura y registra el resultado en una entrada de la cola de finalización (CQE). `Wait` copia las CQE disponibles en un slice de valores `CQEView`.
 
-Si envía dos lecturas independientes, la segunda puede terminar primero. Asigne un `SQEContext` distinto a cada lectura. El ring guarda el contexto en el campo `user_data` de la SQE y Linux lo devuelve en la CQE. Use `cqe.Context()` para identificar el búfer correspondiente antes de procesar el resultado.
+Dos lecturas independientes pueden completarse en cualquier orden. Linux devuelve el valor de `user_data` de cada SQE en la CQE correspondiente. Elija los valores de `SQEContext` de modo que los de `user_data` sigan siendo distintos después de que `Read` fije el código de operación. Así podrá identificar el búfer correcto con `cqe.Context()`. Si ambos valores coinciden, procese la primera CQE antes de enviar la segunda lectura.
 
 El tipo `Uring` también permite registrar búferes, usar grupos de búferes de distintos tamaños, configurar sockets de escucha y realizar operaciones multishot que pueden generar varias finalizaciones con una sola solicitud.
 
