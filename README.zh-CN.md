@@ -5,24 +5,19 @@
 [![Codecov](https://codecov.io/gh/hayabusa-cloud/uring/graph/badge.svg)](https://codecov.io/gh/hayabusa-cloud/uring)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Go `io_uring` 内核接口包，面向 Linux 6.18+。
+在 Go 中使用 Linux 6.18 及以上版本的 `io_uring` 进行异步文件和套接字 I/O。
 
 语言: [English](./README.md) | **简体中文** | [Español](./README.es.md) | [日本語](./README.ja.md) | [Français](./README.fr.md)
 
 ## 概述
 
-`uring` 负责创建并启动 Linux `io_uring` 实例，准备提交队列条目（SQE），并复制完成队列条目（CQE）。它通过 `user_data` 传递提交标识，并提供缓冲区注册、multishot 操作和监听套接字初始化功能。
+Go 程序可以使用 `uring` 包，通过 Linux 的 `io_uring` 提交异步 I/O 请求，并将每个完成事件与原请求对应起来。
 
-`uring` 采用 Proactor 模型。以读取为例，调用方发布 SQE，Linux 执行 I/O，调用方通过 `Wait` 取回 CQE，再根据 `user_data` 找到对应的请求，决定是否重试、取消或推进会话。multishot 订阅持有从池中取得的上下文，直到调用方处理完原请求的终止 CQE 和所有已入队的取消 CQE。
+在 Proactor 模型中，程序先提交操作，稍后再获取结果。`Read` 返回 `nil` 时，ring 已将请求发布到提交队列中，对应的条目称为 SQE。Linux 执行读取操作，将结果写入完成队列条目（CQE）。`Wait` 将当前可用的 CQE 复制到 `CQEView` 切片中。
 
-`code.hybscloud.com/iox` 描述非阻塞操作的结果。返回的计数表示已经完成的工作量。`iox.ErrWouldBlock` 表示需要等待资源就绪或出现可用空间才能继续。如果应用层的逻辑操作仍在进行，可以用 `iox.ErrMore` 表示。[结果判读规则](./AGENTS.md#outcome-discipline)
+如果连续提交两个相互独立的读取请求，后提交的请求可能先完成。为每个请求指定不同的 `SQEContext`。ring 会将上下文写入 SQE 的 `user_data` 字段，Linux 再通过 CQE 原样返回该字段。处理结果前，先用 `cqe.Context()` 找到对应的缓冲区。
 
-核心类型：
-
-- `Uring`：活跃 ring 的句柄及操作方法集
-- `SQEContext`：通过 `user_data` 传递的提交上下文
-- `CQEView`：`Wait` 返回的已复制完成描述符
-- 缓冲区供给：通过注册缓冲区与多尺寸缓冲区组实现
+`Uring` 类型还支持缓冲区注册、不同尺寸的缓冲区组和监听套接字的初始化。使用 multishot 操作时，一个请求可以产生多个完成事件。
 
 ## 安装
 
@@ -50,15 +45,23 @@ Ring 创建可能返回 `ENOMEM`、`EPERM` 或 `ENOSYS`，分别对应 memlock �
 
 ## 调用方指南
 
-[文件 I/O 示例](./examples/file_io_test.go#L30)展示了如何从 `Start` 到 `Stop` 直接驱动 ring。具体操作见[调用方指南](./agents/INDEX.md)，所有权和验证要求见[包说明](./AGENTS.md)。
+[文件 I/O 示例](./examples/file_io_test.go#L30)展示了如何从 `Start` 到 `Stop` 直接驱动 ring。在[混合批次示例](./examples/completion_test.go#L22)中，文件以只写方式打开，调用 `Read` 仍然返回 `nil`。对应 CQE 的 `Res` 字段随后报告 `-EBADF`。`Wait` 返回复制的 CQE 数量，失败的请求也计入其中，因此要逐条检查。
 
-批量提交可先接受部分请求，再对剩余请求返回 `iox.ErrWouldBlock`。匹配的 CQE 中，`Res` 给出操作结果，`IORING_CQE_F_MORE` 表示同一请求可能还有后续 CQE。是否将该标志解释为 `iox.ErrMore`，由调用方协议决定。内核操作可能已生效才报错。例如，`MsgRingFD` 在目标 ring 安装文件后，源 ring 的 CQE 仍可能报告 `-EOVERFLOW`。[文件传递后的恢复](./agents/boundary/resources.md#inter-ring-file-transfers)
+在 [`code.hybscloud.com/iox`](./AGENTS.md#outcome-discipline) 中，`iox.ErrWouldBlock` 表示需要等待资源就绪或有可用空间才能继续。请先检查返回的计数。例如，`Multicast` 返回 `(k, iox.ErrWouldBlock)` 时，ring 已接受前 `k` 个目标的发送请求。队列有空位后，只需重试其余目标。
+
+对于 multishot 请求，`IORING_CQE_F_MORE` 表示同一请求还可能有后续 CQE。是否用 `iox.ErrMore` 表示应用层的逻辑操作仍在进行，由调用方协议决定。订阅会保留从池中取得的上下文，直到调用方处理完原请求的终止 CQE 和所有已入队的取消 CQE。
+
+重试前，先确认操作中哪些步骤已经生效。例如，`MsgRingFD` 在目标 ring 中安装文件后，仍可能在源 ring 上报告 `-EOVERFLOW`。参见[文件传递后的恢复](./agents/boundary/resources.md#inter-ring-file-transfers)。
+
+[按操作查阅指南](./agents/INDEX.md) · [所有权与验证](./AGENTS.md)
 
 ## Ring 生命周期
 
 `New` 创建尚未启动的 ring 及其上下文池。默认配置为 `MultiIssuers=false`，所有者 goroutine 须在 `Start` 前绑定到一个 OS 线程，并保持绑定直到 `Stop`。调用 `Start` 注册资源并启用提交。
 
-下面的示例将数据读入 ring 所有的注册缓冲区，其地址在 `Stop` 前保持稳定。完成后先处理数据，再复用缓冲区。`iox.IsWouldBlock` 表示当前没有进展；调用方使用 `iox.Backoff` 退避，兼顾 CPU 效率。
+下例中的 `file` 已打开，可供读取。注册缓冲区由 ring 持有，地址在 `Stop` 前保持不变。读取成功后，`handle` 会在缓冲区复用前处理读到的字节。
+
+如果 `Wait` 返回 `(0, iox.ErrWouldBlock)`，表示暂时没有可取的完成事件。保持文件打开，保留缓冲区，使用 `iox.Backoff` 退避后再次调用 `Wait`。不要重复提交读取请求。
 
 本示例遇到不可恢复的错误时通过 `log.Fatal` 退出进程。服务程序须保留未完成的请求，并在销毁 ring 前等待并处理全部完成事件。
 
@@ -118,9 +121,9 @@ if completionErr != nil {
 }
 ```
 
-`Wait` 先刷新待提交的 SQE，再回收完成事件。对于单一提交者 ring，它还会执行 kernel enter，使 SQ 排空后的延迟任务继续推进；调用方必须将 `Wait`、`WaitDirect`、`WaitExtended` 与其他提交状态操作串行执行。`iox.IsWouldBlock(err)` 表示当前没有可观察的完成事件。
+`Wait` 先将待提交的请求交给内核，再收取完成事件。在默认配置下，即使提交队列为空，它也会调用 `io_uring_enter` 推进内核延迟执行的任务。对于单一提交者 ring，须将 `Wait`、`WaitDirect`、`WaitExtended` 与其他访问提交状态的操作串行执行。
 
-`Start` 与 `Stop` 是 ring 生命周期的配对操作。`Stop` 幂等但不可逆，调用后 ring 将永久不可用；调用 `Stop` 前必须确保所有进行中的操作已完成、未处理的 CQE 已回收、活跃的 multishot 订阅已终止。
+调用 `Stop` 前，须终止所有 multishot 订阅，等待进行中的操作结束，并处理所有剩余的 CQE。`Stop` 是幂等操作，关闭后的 ring 永久不可用。
 
 ## 类型与操作
 

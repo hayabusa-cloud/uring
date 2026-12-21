@@ -4,7 +4,7 @@
 <a id="codehybscloudcomuring-boundary-guide"></a>
 <a id="purpose"></a>
 
-Use `uring` to submit Linux `io_uring` operations and inspect their completions. Start with the [README](README.md) and [file I/O examples](examples/file_io_test.go); use the [guide](agents/INDEX.md) for operation-specific contracts.
+Use `uring` to submit Linux `io_uring` operations and inspect their completions. Start with the [README](README.md) and the [file I/O example](examples/file_io_test.go#L30). For a specific operation, follow the [caller guide](agents/INDEX.md).
 
 <a id="boundary-placement"></a>
 
@@ -18,7 +18,7 @@ Use `uring` to submit Linux `io_uring` operations and inspect their completions.
 
 ## iox outcome algebra
 
-Switch on the `iox.Outcome` returned by `iox.Classify(err)`. It distinguishes `nil` (OK), `iox.ErrWouldBlock`, `iox.ErrMore` and failure. The strict outcome lattice has OK at the bottom and Failure at the top. The two signals are incomparable. Their join is `WouldBlock ⊔ More = Failure` and their meet is `WouldBlock ⊓ More = OK`. Join is associative, commutative and idempotent. Use it to summarize independent controls under a strict policy. Retain the count and original error. [iox classifier](https://github.com/hayabusa-cloud/iox/blob/v0.4.0/semantics.go)
+Switch on the `iox.Outcome` returned by `iox.Classify(err)`. It distinguishes `nil` (OK), `iox.ErrWouldBlock`, `iox.ErrMore` and failure. The strict outcome lattice has OK at the bottom and Failure at the top. The two signals are incomparable. Their join is `WouldBlock ⊔ More = Failure` and their meet is `WouldBlock ⊓ More = OK`. Join is associative, commutative and idempotent. Use it to summarize independent controls under a strict policy. Retain the count and original error. [iox classifier](https://github.com/hayabusa-cloud/iox/blob/v0.4.2/semantics.go#L66-L81)
 
 ### Execution calculus for iox and takt
 
@@ -39,7 +39,7 @@ On classified outcomes, `Semantic = {WouldBlock, More}` and `Progress = {OK, Mor
 - Retain request identity, typed Go roots and stable addresses through each resource's final use. Copied CQEs may still borrow context or payload storage. Follow the [release conditions](agents/boundary/resources.md) before recycling either.
 - Resume each continuation at most once. A multishot subscription handles repeated CQEs and owns its pooled contexts. Dispatch both original and queued cancellation completions. Drain admitted work, reap outstanding CQEs and quiesce subscriptions before serialized `Stop`.
 - Default rings use one owner (`MultiIssuers=false`): lock it to one OS thread before `Start` through `Stop`; serialize submission, waits, resize and teardown. Select `MultiIssuers=true` for shared submission or OS-thread migration.
-- Preserve contention retries and `spin` backoff. For caller I/O waits, use `iox.Backoff` after no progress and reset it after reaping completions. See [waiting](agents/boundary/integration.md#waiting-and-backoff).
+- Preserve contention retries and `spin` backoff. In the caller’s I/O loop, use `iox.Backoff` when a turn advances no work and reaps no CQEs. Reset it on progress. See [waiting and backoff](agents/boundary/integration.md#waiting-and-backoff).
 
 <a id="required-reading"></a>
 <a id="protocol-and-runtime-integration"></a>

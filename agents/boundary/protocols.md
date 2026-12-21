@@ -21,7 +21,7 @@ Feed the decoder bytes in stream order. A caller can do this by decoding each or
 
 For an ordinary stream receive, process a short positive result even with `MSG_WAITALL`. With the local read side open, a zero result signals EOF when the request asked for at least one byte. A zero-length request can return zero while data is queued. [Receive shape](encoding.md#receive-shape) · [Linux recv(2)](https://man7.org/linux/man-pages/man2/recv.2.html#RETURN_VALUE)
 
-At EOF, process all preceding bytes before calling `framer.Decoder.Finish`. A live decoder returns nil at a frame boundary and `io.ErrUnexpectedEOF` inside a header or body. An encoded empty frame delivers one message. [Decoder and EOF contract](https://github.com/hayabusa-cloud/framer/blob/v0.1.7/decoder.go#L136-L152)
+At EOF, process all preceding bytes before calling `framer.Decoder.Finish`. A live decoder returns nil at a frame boundary and `io.ErrUnexpectedEOF` inside a header or body. An encoded empty frame delivers one message. [Decoder and EOF contract](https://github.com/hayabusa-cloud/framer/blob/v0.1.8/decoder.go#L136-L152)
 
 ## Datagram Receives
 

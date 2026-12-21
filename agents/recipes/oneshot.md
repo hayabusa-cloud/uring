@@ -14,7 +14,8 @@ Keep the pending action, operands and original route together. Bound pending sto
 
 | Observation | Next action |
 |-------------|-------------|
-| A single submission returns `iox.ErrWouldBlock` on a full SQ | Drive the ring, then offer the same action. |
+| A single submission returns `iox.ErrWouldBlock` on a full SQ | The ring refused the request. Drive the ring, then retry the submission. |
+| `Wait` returns `(0, iox.ErrWouldBlock)` after `Read` returned `nil` | Keep the file open and the buffer reserved. Poll again without resubmitting the read. |
 | A batch returns `(accepted, err)` | Advance past the accepted prefix before handling `err`. Dispatch its required CQEs. When retrying independent items, start with the first unaccepted item. |
 | A matched local operation CQE has `Res == -EAGAIN` | This is the result of an admitted request. Check the opcode's effects before issuing a new attempt. |
 
@@ -32,7 +33,7 @@ Deliver success or failure once. If resuming a suspension, keep its successor. R
 
 ## Validate
 
-[File examples](../../examples/file_io_test.go) cover read/write and `TestBatchedNops`, which retries unaccepted IDs under SQ pressure. [Context examples](../../examples/context_test.go) cover all three modes.
+[File examples](../../examples/file_io_test.go) cover read/write and `TestBatchedNops`, which retries unaccepted IDs under SQ pressure. [Mixed results](../../examples/completion_test.go#L22) show how to handle an accepted read that fails alongside two successful requests. [Context examples](../../examples/context_test.go) cover all three modes.
 
 Check success/failure, pre-admission would-block, partial admission, stale identity, retained completion, and [teardown with accepted work](lifecycle.md).
 
