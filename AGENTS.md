@@ -30,7 +30,8 @@ On classified outcomes, `Semantic = {WouldBlock, More}` and `Progress = {OK, Mor
 |----------|------|
 | Ring submission | If `Multicast` returns `(k, iox.ErrWouldBlock)`, it admitted the first `k` targets. Retry only the remaining targets. [Multicast as one operation](agents/runtime/takt.md#submit-multicast-as-one-operation) |
 | Manual dispatch | `takt.Step` evaluates a `kont` expression to a value or suspension. `takt.Advance` resumes once on OK or More and returns the same suspension on WouldBlock or Failure. The dispatcher accounts for partial progress. [Manual stepping](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/step.go#L22-L46) |
-| One-shot proactor | `takt.Loop` matches replies by token. A `Backend.Submit` error means the whole offer was refused. If submission would block, a later `Poll` reoffers the operation. An idle poll preserves admitted tokens. A More completion yields `takt.ErrUnsupportedMultishot`. |
+| One-shot submission | `takt.Loop` matches replies by token. A `Backend.Submit` error means the whole offer was refused. If submission would block, the loop retries on a later poll. |
+| One-shot polling | When `Backend.Poll` returns `(0, iox.ErrWouldBlock)`, admitted tokens stay live. When a matched `Completion.Err` is `iox.ErrWouldBlock`, the loop retires that token and [defers the operation for retry](agents/runtime/takt.md#drive-a-deferred-request). A More completion yields `takt.ErrUnsupportedMultishot`. |
 | Multishot route | `takt.SubscriptionLoop` matches token and generation. Map `F_MORE` to route liveness and handle any final value or error. [Execution and routing](agents/runtime/takt.md) |
 
 <a id="ownership-and-lifecycle"></a>
