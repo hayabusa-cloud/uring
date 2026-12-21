@@ -5,7 +5,7 @@ The Linux `uring` package imports seven stack modules. Its module file also requ
 | Package | Owns |
 |---------|------|
 | `uring` | SQE/CQE mechanics, packed request identity, capability exposure, and kernel-facing lifetime facts |
-| `iox` | Go I/O interfaces, outcome classification and adaptive backoff. The caller interprets a zero count using the transport and the submitted receive. [Outcome classification](https://github.com/hayabusa-cloud/iox/blob/v0.4.2/semantics.go#L11-L24) · [Datagram receives](protocols.md#datagram-receives) |
+| [iox](../runtime/iox.md) | Go I/O interfaces, outcome classification and adaptive backoff. The caller interprets a zero count using the transport and the submitted receive. [Outcome classification](https://github.com/hayabusa-cloud/iox/blob/v0.4.2/semantics.go#L11-L24) · [Datagram receives](protocols.md#datagram-receives) |
 | `zcall` | Syscall ABI and errno results |
 | `iofd`, `sock` | Descriptor lifecycle, socket and address types |
 | `iobuf` | Buffer storage, views, pool ownership, and recycling |
@@ -13,8 +13,9 @@ The Linux `uring` package imports seven stack modules. Its module file also requ
 | `dwcas` | Release barriers used to publish ring entries |
 | `framer` | Frame boundaries over byte streams in the example |
 | `lfq`, `atomix` | Bounded queues and atomic primitives available to callers implementing a handoff |
-| `kont`, `cove`, `takt`, `sess` | Optional suspension, context, execution and endpoint mechanisms. [Runtime roles](../runtime/INDEX.md) |
-| `tempo` | Evaluates temporal contracts over caller-supplied events. The caller supplies any timing observations, drives the ring and releases resources. [Receipt policy](../runtime/tempo.md#track-a-write-receipt) · [Target and cancellation events](../recipes/lifecycle.md#request-and-observe) |
+| [kont](../runtime/kont.md), [takt](../runtime/takt.md) | One-shot suspensions and their execution. Use a subscription for repeated events. |
+| [tempo](../runtime/tempo.md), [cove](../runtime/cove.md) | Decisions from caller-supplied events and checks at the point of use. The caller supplies time observations and orders [target and cancellation events](../recipes/lifecycle.md#request-and-observe). |
+| [sess](../runtime/sess.md) | Local protocol actions between two peers, such as [delivering a write receipt](../recipes/protocol.md#deliver-a-write-receipt). |
 
 ## Compose Through Public Contracts
 

@@ -6,7 +6,7 @@ Use `tempo` when the next caller action depends on earlier events. A completed w
 
 ## Owns
 
-A residual is a value representing the state after the events observed so far. `Step(event)` returns its successor. `Observe()` reads the current decision inputs. The caller obtains and orders events, matches CQEs, drives I/O and owns resources. [Residual contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.1/residual.go#L7-L21)
+A residual is a value representing the state after the events observed so far. `Step(event)` returns its successor. `Observe()` reads the current decision inputs. The caller obtains and orders events, matches CQEs, drives I/O and owns resources. [Residual contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.2/residual.go#L7-L21)
 
 ## Inputs and Preconditions
 
@@ -45,18 +45,19 @@ func (s receiptStopped) Step(e receiptEvent) receiptStopped { return s || e == s
 func (s receiptStopped) Observe() bool                      { return bool(s) }
 ```
 
-Initialize the policy before the first event and keep each successor. The owner serializes events with enqueue attempts. Here it observes revocation before a queue slot opens. [Guarded enqueue helper](../recipes/protocol.md#deliver-a-write-receipt)
+Initialize the policy before the first event. One owner serializes updates with attempts to enqueue the [completed receipt](../recipes/protocol.md#deliver-a-write-receipt). Here the peer's queue is full at the first attempt.
 
 ```go
 policy := tempo.Both(receiptGrant(false), receiptStopped(false))
 policy = policy.Step(grantReceipt)
-policy = policy.Step(revokeReceipt)
 next, attempted, err := tryReceipt(ep, pending, policy.Observe())
 ```
 
 ## Outputs and Ownership
 
-After revocation, `cove.CheckSuspension` refuses delivery and the helper returns `(pending, false, nil)`. A later grant permits another attempt with the same send unless `stopReceipts` has occurred. A successful `sess.Advance` enqueues the receipt and consumes the send. The socket write already accounts for all four bytes. [Receipt outcomes](../recipes/protocol.md#deliver-a-write-receipt)
+The first attempt returns `(pending, true, iox.ErrWouldBlock)`. Keep `next`. Apply `policy = policy.Step(revokeReceipt)`, then let the peer free a slot. The same call with the new observation returns `(pending, false, nil)`. Space is available but permission has changed.
+
+After `grantReceipt`, retry the pending send. After `stopReceipts`, even a later grant leaves `Observe().Right` true. Discard the unsent action when delivery ends. In every case the socket write already accounts for four bytes. [Receipt outcomes](../recipes/protocol.md#deliver-a-write-receipt)
 
 ## Cost Obligations
 
@@ -64,4 +65,4 @@ Keep one current product per independently governed receipt or route. `Both` ste
 
 ## Sources
 
-The example uses `tempo` v0.1.1. [Product contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.1/product.go#L13-L45) · [Context checks](cove.md#outputs-and-ownership)
+The example uses `tempo` v0.1.2. [Product contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.2/product.go#L13-L45) · [Context checks](cove.md#outputs-and-ownership)

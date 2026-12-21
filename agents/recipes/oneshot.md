@@ -17,7 +17,7 @@ Keep the pending action, operands and original route together. Bound pending sto
 | A single submission returns `iox.ErrWouldBlock` on a full SQ | The ring refused the request. Drive the ring, then retry the submission. |
 | `Wait` returns `(0, iox.ErrWouldBlock)` after `Read` returned `nil` | Keep the file open and the buffer reserved. Poll again without resubmitting the read. |
 | A batch returns `(accepted, err)` | Advance past the accepted prefix before handling `err`. Dispatch its required CQEs. When retrying independent items, start with the first unaccepted item. |
-| A matched local operation CQE has `Res == -EAGAIN` | This is the result of an admitted request. Check the opcode's effects before issuing a new attempt. |
+| A matched local operation CQE has `Res == -EAGAIN` | `cqe.Err()` yields `iox.ErrWouldBlock` for this admitted attempt. Check the opcode's effects before issuing a new request. [Counts and control](../runtime/iox.md) |
 
 If a computation already reached a suspension, restarting it can repeat earlier effects. Check who retains the suspension on the selected execution path. [Submission contract](../boundary/sqe-cqe.md#submission) · [Execution with takt](../runtime/takt.md#choose-the-execution-surface)
 

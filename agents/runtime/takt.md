@@ -2,7 +2,7 @@
 
 ## Use When
 
-Use `takt` for dispatch, asynchronous one-shot execution, or repeated stream routing. This card follows v0.3.0. In v0.2.0, every backend submission error discarded the reached suspension, including would-block. [v0.2.0 submission](https://github.com/hayabusa-cloud/takt/blob/v0.2.0/loop.go#L195-L200)
+Use `takt` for dispatch, asynchronous one-shot execution, or repeated stream routing. This card follows v0.3.1. In v0.2.0, every backend submission error discarded the reached suspension, including would-block. [v0.2.0 submission](https://github.com/hayabusa-cloud/takt/blob/v0.2.0/loop.go#L195-L200)
 
 ## Owns
 
@@ -17,7 +17,7 @@ Serialize loop methods. Give each live one-shot submission a unique token. Copy 
 | Surface | Contract |
 |---------|----------|
 | `Step` | Evaluate to a result or the first suspension |
-| `Advance`, `AdvanceSuspension` | A nil dispatch error or `ErrMore` resumes the suspension. Would-block or failure returns it unchanged. The dispatcher accounts for any partial progress. [Manual dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/step.go#L27-L36) |
+| `Advance`, `AdvanceSuspension` | A nil dispatch error or `ErrMore` resumes the suspension. Would-block or failure returns it unchanged. The dispatcher accounts for any partial progress. [Manual dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/step.go#L27-L36) |
 | `Exec` conveniences | Caller-selected loop with retry/backoff |
 | `Loop` | Reserve a slot before evaluating the computation. Return a completed result or queue the reached suspension for `Poll` |
 | `SubscriptionLoop` | Each event carries the original route's `RouteID`, including its token and generation |
@@ -33,24 +33,28 @@ A `Backend.Submit` error means the backend accepted no work for that offer.
 | A full loop refuses `Submit` or `SubmitExpr` with `iox.ErrWouldBlock` | The caller can resubmit when a slot opens. The loop ran no part of the computation. |
 | `Loop.SubmitSuspension` returns an error | The caller keeps the original suspension. On would-block, retry that handle when a slot opens. A nil error transfers it to the loop. |
 | `Backend.Submit` returns `iox.ErrWouldBlock` during `Loop.Poll` | The loop keeps the reached suspension. Its driver calls `Poll` again to retry the offer. |
+| `Backend.Poll` returns `(0, iox.ErrWouldBlock)` | The loop keeps admitted tokens live. Poll again for their replies. |
+| A matched `Completion.Err` is `iox.ErrWouldBlock` | The loop retires the token and reoffers the suspension on a later poll. Use this only for a retired request with no reply or hidden progress. [Loop dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L189-L221) |
 
-With only deferred work, a healthy loop can report `Pending() > 0` and `Ready() == false`. Arrange a backend wake or retry deadline before parking the ring owner. [Local admission](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/loop.go#L75-L125) · [Readiness and polling](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/loop.go#L135-L148)
+With only deferred work, a healthy loop can report `Pending() > 0` and `Ready() == false`. Arrange a backend wake or retry deadline before parking the ring owner. [Local admission](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L75-L125) · [Readiness and polling](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L135-L148)
 
 ### Submit Multicast as One Operation
 
 Use one operation per target when each send needs its own reply. For a single group reply, reserve the group’s token and tracking state before submitting any sends. Suppose `Multicast` returns `(1, iox.ErrWouldBlock)` for targets A and B. Return the group token and `nil` from `Backend.Submit`. The backend accounts for A’s send and offers only B when SQ space opens. Returning would-block here lets the loop send to A twice.
 
-Keep the remaining targets and payload valid across polls. Report send failures in the group reply. If it needs ordinary send byte counts, set `NotifySucceed` and leave `IOSQE_CQE_SKIP_SUCCESS` clear. [Multicast results and lifetimes](../boundary/resources.md#multicast) · [Backend submission contract](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/backend.go#L63-L73)
+Keep the remaining targets and payload valid across polls. Report send failures in the group reply. If it needs ordinary send byte counts, set `NotifySucceed` and leave `IOSQE_CQE_SKIP_SUCCESS` clear. [Multicast results and lifetimes](../boundary/resources.md#multicast) · [Backend submission contract](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/backend.go#L63-L73)
 
 ### Completion Results
 
 Backend submission errors other than would-block abort the loop. Return a valid completion batch with a nil poll error before reporting any subsequent poll failure.
 
-For a successful operation or ordinary operation error, `Completion.ResumeValue()` must supply the suspension's reply, including any operation error. Report completion-level would-block for retry only after the old request has retired without a reply or hidden partial progress. Completion `ErrMore` fails the one-shot loop. [Backend contract](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/backend.go#L63-L87)
+For success or ordinary failure, `Completion.ResumeValue()` must supply the reply, including any operation error. `Loop` resumes once and schedules any successor for a later poll. Completion `ErrMore` fails the one-shot loop. [Backend contract](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/backend.go#L63-L87)
+
+For the [stream write](kont.md#continue-a-stream-write), return `takt.Completion{Token: token, Value: cqe.Res, Err: cqe.Err()}` after matching the token. Here a terminal `-EAGAIN` means no bytes moved and the send can be offered again. The caller receives ordinary errors such as `-EPIPE` in the signed reply.
 
 If a suspension needs the byte count from a stream `SendMsgHeader`, request the send’s own CQE and pass its matched `Res` in the reply. A linked NOP can succeed after a short send. [Suppressed completions](../boundary/sqe-cqe.md#suppressed-completions)
 
-Set `StreamCompletion.More` from request liveness. Stream EOF and a terminal empty UDP datagram can both give `RouteOutcome() == iox.OutcomeOK`. For a payload consumer, set `HasValue` for the datagram. `SubscriptionLoop.Poll` retires the route before returning its final event. Inspect `HasValue` and `EventErr` even when `Final` is true. Give a reused token a fresh generation while an old handle or completion can still reach the loop. [Stream completion and identity](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/subscription_backend.go#L61-L112) · [Terminal event dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/subscription.go#L126-L148)
+Set `StreamCompletion.More` from [request liveness](iox.md#what-more-keeps-live). Stream EOF and a terminal empty UDP datagram can both give `RouteOutcome() == iox.OutcomeOK`. For a payload consumer, set `HasValue` for the datagram. `SubscriptionLoop.Poll` retires the route before returning its final event. Inspect `HasValue` and `EventErr` even when `Final` is true. Give a reused token a fresh generation while an old handle or completion can still reach the loop. [Stream completion and identity](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription_backend.go#L61-L112) · [Terminal event dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription.go#L126-L148)
 
 | Result storage | Lifetime |
 |----------------|----------|
@@ -58,15 +62,15 @@ Set `StreamCompletion.More` from request liveness. Stream EOF and a terminal emp
 | `SubscriptionLoop.Poll` | Borrowed until the next `Poll` or `Drain` on that subscription loop |
 | `Loop.Run` | Owned result slice, possibly partial alongside failure |
 
-Copy retained elements before the borrow expires. Copies share any referenced payload. On fatal failure, completed results can precede the stored error. The backend needs an owner for undelivered resources even if `ResumeValue()` never runs. An ordinary accept returns a process fd in `Res`. A Unix-socket `RecvMsg` can deliver fds in the control buffer. [Received descriptors](../boundary/files.md#receive-file-descriptors-on-a-unix-socket) · [One-shot poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/loop.go#L143-L155) · [Subscription poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/subscription.go#L92-L100)
+Copy retained elements before the borrow expires. Copies share any referenced payload. On fatal failure, completed results can precede the stored error. The backend needs an owner for undelivered resources even if `ResumeValue()` never runs. An ordinary accept returns a process fd in `Res`. A Unix-socket `RecvMsg` can deliver fds in the control buffer. [Received descriptors](../boundary/files.md#receive-file-descriptors-on-a-unix-socket) · [One-shot poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L143-L155) · [Subscription poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription.go#L92-L100)
 
 ### Drain and Ownership
 
 `Loop.Drain` discards suspensions and releases its completion slab.
 
-`SubscriptionLoop.Cancel` returns a backend refusal and leaves the route active. If a full SQ refuses `AsyncCancel`, drive the ring and retry while the original request is live. Once the backend accepts cancellation, further calls on that live route return `nil` without another offer. [Cancel](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/subscription.go#L151-L173)
+`SubscriptionLoop.Cancel` returns a backend refusal and leaves the route active. If a full SQ refuses `AsyncCancel`, drive the ring and retry while the original request is live. Once the backend accepts cancellation, further calls on that live route return `nil` without another offer. [Cancel](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription.go#L151-L173)
 
-`SubscriptionLoop.Drain` returns the number of local routes it retired, including routes already canceling. It offers cancellation once for each other active route. A full SQ can leave a kernel poll delivering `MORE` after `Drain()` returns 1 and `Pending()` falls to zero. Record the refusal in the backend so its native owner can drive the ring and retry while the poll is live. Retain request identities and buffers through their release conditions and dispatch late CQEs. [Drain](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/subscription.go#L186-L226) · [Poll cancellation](../recipes/lifecycle.md#request-and-observe)
+`SubscriptionLoop.Drain` returns the number of local routes it retired, including routes already canceling. It offers cancellation once for each other active route. A full SQ can leave a kernel poll delivering `MORE` after `Drain()` returns 1 and `Pending()` falls to zero. Record the refusal in the backend so its native owner can drive the ring and retry while the poll is live. Retain request identities and buffers through their release conditions and dispatch late CQEs. [Drain](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription.go#L186-L226) · [Poll cancellation](../recipes/lifecycle.md#request-and-observe)
 
 ## Cost Obligations
 
@@ -74,4 +78,4 @@ Count maps, slabs, result storage, decoding, synchronization, first use, and poo
 
 ## Sources
 
-Read the step, loop, subscription, backend and completion-memory contracts in the selected version. [v0.3.0 loop](https://github.com/hayabusa-cloud/takt/blob/v0.3.0/loop.go#L75-L155) · [v0.3.0 API](https://pkg.go.dev/code.hybscloud.com/takt@v0.3.0) · [Revision requirements](../verify.md#read-sources)
+Read the step, loop, subscription, backend and completion-memory contracts in the selected version. [v0.3.1 loop](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L75-L155) · [v0.3.1 API](https://pkg.go.dev/code.hybscloud.com/takt@v0.3.1) · [Revision requirements](../verify.md#read-sources)
