@@ -42,7 +42,7 @@ watch := tempo.Both(terminalSeen{request: poll}, terminalSeen{request: cancel})
 
 Submit `ring.PollAddMultishot(poll, uring.EPOLLIN)`. Leave `IOSQE_CQE_SKIP_SUCCESS` clear on both requests. If `ring.AsyncCancel(cancel, poll.Raw())` is admitted, dispatch its reply and the poll's terminal CQE. Keep both identities reserved until those replies are routed. [Request identity](../boundary/sqe-cqe.md#request-identity)
 
-For each reaped CQE, assign `watch = watch.Step(cqe)` and dispatch its result. Readiness with `MORE` leaves the poll live. If the cancel reply arrives first, only `watch.Observe().Right` is true, whether cancellation succeeded or failed. Both fields together record that both terminal CQEs were observed. Release each resource at its own final use. [Temporal product](https://github.com/hayabusa-cloud/tempo/blob/v0.1.2/product.go#L21-L45)
+For each reaped CQE, assign `watch = watch.Step(cqe)` and dispatch its result. Readiness with `MORE` leaves the poll live. If the cancel reply arrives first, only `watch.Observe().Right` is true, whether cancellation succeeded or failed. Both fields together record that both terminal CQEs were observed. Release each resource at its own final use. [Temporal product](https://github.com/hayabusa-cloud/tempo/blob/v0.1.2/product.go#L22-L45)
 
 Keep results, failures, terminality, and releases distinct. Neither terminal callbacks nor empty CQ establish that all work ended. Continue required service/wakeup paths; caller no-progress waits use adaptive backoff.
 
@@ -62,7 +62,7 @@ Link direction also matters. If an ordinary `Timeout` itself carries `IOSQE_IO_L
 
 ### Update or Remove a Timer
 
-Pass the timer’s submitted `user_data` to `TimeoutUpdate` or `TimeoutRemove`. Give each outstanding update or removal its own `IORING_OP_TIMEOUT_REMOVE` context. Leave `IOSQE_CQE_SKIP_SUCCESS` clear to observe its zero result on success. Successful removal gives the timer a separate terminal `-ECANCELED`. If the control reports `-ENOENT` or `-EALREADY` during expiry, keep routing the original timer through its terminal CQE. [Update and removal tests](../../integration_linux_test.go#L357) · [Control results](https://github.com/axboe/liburing/blob/liburing-2.13/man/io_uring_prep_timeout_update.3#L61-L78)
+Pass the timer’s submitted `user_data` to `TimeoutUpdate` or `TimeoutRemove`. Give each outstanding update or removal its own `IORING_OP_TIMEOUT_REMOVE` context. Leave `IOSQE_CQE_SKIP_SUCCESS` clear to observe its zero result on success. Successful removal gives the timer a separate terminal `-ECANCELED`. If the control reports `-ENOENT` or `-EALREADY` during expiry, keep routing the original timer through its terminal CQE. [Update and removal tests](../../integration_linux_test.go#L359-L391) · [Control results](https://github.com/axboe/liburing/blob/liburing-2.13/man/io_uring_prep_timeout_update.3#L61-L78)
 
 To reschedule an armed `LinkTimeout`, target the deadline’s ID and pass `uring.WithTimeoutFlags(uring.IORING_LINK_TIMEOUT_UPDATE)` to `TimeoutUpdate`. For an immediate argument, combine both bits in one call to `uring.WithTimeoutFlags(uring.IORING_LINK_TIMEOUT_UPDATE | uring.IORING_TIMEOUT_IMMEDIATE_ARG)`. The update uses the timer’s original clock. Account for the update, the linked deadline and the operation it guards. [Linked timeout lookup](https://github.com/torvalds/linux/blob/v6.18/io_uring/timeout.c#L494-L502) · [Update flags and clock](https://github.com/torvalds/linux/blob/v7.3/io_uring/timeout.c)
 

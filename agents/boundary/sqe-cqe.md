@@ -10,13 +10,26 @@ A local operation CQE with `Res == -EAGAIN` reports an admitted attempt. Check t
 
 ## Observation
 
-Choose the wait by the contexts that can arrive on the ring. All three waits drive pending submissions on Linux. After a successful enter, a zero-length destination returns `(0, nil)` and consumes no CQEs. Supply a nonempty destination to reap completions. On Linux, each wait copies its records before advancing the CQ head. [Partial-drain test](../../cq_pending_linux_test.go)
+Choose the wait by the contexts that can arrive on the ring. All three waits drive pending submissions on Linux and copy reaped records before advancing the CQ head.
 
 | Wait | Incoming CQEs | What the caller receives |
 |------|---------------|--------------------------|
 | [Wait](../../cqe_view_unix.go) | Local contexts, message IDs or Linux resource tags | Raw result, flags and all 64 bits of `user_data`. A local pointer-mode context borrows its target. |
 | [WaitDirect](../../cqe_direct_unix.go) | Direct contexts only | Result, CQE flags, opcode, SQE flags, buffer group and signed descriptor, all copied by value. |
 | [WaitExtended](../../cqe_extended_unix.go) | Extended contexts only | Result, CQE flags and a borrowed `ExtSQE`. Return a pooled context to its originating pool after final use. |
+
+### Wait Results
+
+Use a nonempty destination to reap. The wait reports how many CQEs it copied. Each CQE carries its own result.
+
+| Wait result | Next action |
+|-------------|-------------|
+| `(0, nil)` with a zero-length destination | No entries were consumed. The CQ may contain completions. [Partial-drain test](../../cq_pending_linux_test.go#L19) |
+| `(0, iox.ErrWouldBlock)` | No CQE was reaped. Keep admitted requests live and [drive the ring again](integration.md#waiting-and-backoff). |
+| `(0, uring.ErrCQOverflow)` | Report overflow separately. It gives no release evidence for any particular request. [Overflow checks](../../io_uring_linux.go#L869-L898) |
+| `(n, nil)` with `n > 0` | Dispatch [every entry in `dst[:n]`](#batch-and-hot-path-obligations), including entries after a failed request. [Mixed results](../../examples/completion_test.go#L86-L116) |
+
+[Check the wait error](../../cq_pending_linux_test.go#L60) even with an empty destination. After a [successful enter](../../cqe_view_unix.go#L284-L289), a wait with a nonempty destination reaps [visible CQEs](../../cq_overflow_test.go#L106) before reporting overflow on an empty CQ.
 
 ### Completion Origin
 
@@ -51,7 +64,9 @@ If a request carrying `IOSQE_CQE_SKIP_SUCCESS` fails and breaks an `IOSQE_IO_LIN
 
 ## Request Identity
 
-If two completions require different actions, the caller must be able to tell which submission produced each one. For example, two `FutexWait` requests on different words can produce identical Direct contexts, results and flags. Serialize those requests or give each a distinct live context. CQ order alone cannot distinguish them.
+Match the `user_data` actually submitted. For example, `Read` applies the [request flags](../../interface_linux.go#L867-L874) and [READ opcode](../../operations_linux.go#L476-L482) to its context. With the same flags, [`ForFD(fd)`](../../ctx_unix.go#L80-L95) and `ForFD(fd).WithOp(IORING_OP_READ)` yield the same Direct key even at different file offsets.
+
+Two `FutexWait` requests on different words can also produce identical Direct contexts, results and flags. If the replies require different actions, serialize the requests or give each a distinct live context. CQ order alone cannot distinguish them.
 
 For deferred dispatch, bind the event to its originating request when reaping or preserve the original token binding through delivery. Reuse a token only once late CQEs, notifications and outstanding cancellation lookups can no longer resolve to the new request. Copy borrowed fields while their target is valid. [Completion retention](#completion-retention) · [Managed cancellation](resources.md#managed-cancellation)
 
