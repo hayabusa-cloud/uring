@@ -22,6 +22,8 @@ For `Wait`, use a nonempty destination and account for every entry in `cqes[:n]`
 | `Multicast` returns `(k, iox.ErrWouldBlock)` | Offer only the remaining targets. If byte counts matter, request success CQEs. Track results and payload lifetimes for the first `k` sends. |
 | `Wait` returns `(0, iox.ErrWouldBlock)` | The call may have flushed submissions. Poll again for the outstanding requests. |
 | A matched one-shot CQE reports `-EAGAIN` | `cqe.Err()` yields `iox.ErrWouldBlock`. This attempt completed. Check the operation's effects before deciding whether to submit another request. |
+| [`ListenerOp.HandleCQE`](../recipes/listener.md#retry-a-prepared-submission) returns `(true, iox.ErrWouldBlock)` | The callback ran. Retry only the prepared BIND or LISTEN submission after driving the ring. |
+| [`ZCRXBuffer.Release`](../../zcrx_receiver_linux.go#L106-L126) finds the refill ring full | Keep the wrapper and retry `Release` when space opens. A nil result ends the borrow and returns the wrapper to the pool. |
 | `sess.Advance` cannot enqueue a [write receipt](../recipes/protocol.md#deliver-a-write-receipt) | Keep the returned suspension. After the peer frees space, retry only the permitted local send. |
 
 A [takt backend](takt.md#submit-multicast-as-one-operation) can report submission refusal only when it accepted no work. For a partially admitted group, keep the remaining targets behind the group's token.
@@ -52,4 +54,4 @@ Service ready work before waiting. Use `iox.Backoff.Wait()` on a turn with no ca
 
 ## Sources
 
-[iox outcomes](https://github.com/hayabusa-cloud/iox/blob/v0.4.2/semantics.go#L11-L81) · [Multicast](../../multicast_unix.go#L32-L43) · [Wait](../../cqe_view_unix.go#L257-L289) · [CompletionError](../../errors.go#L206-L221) · [Stream outcomes](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription_backend.go#L61-L88)
+[iox outcomes](https://github.com/hayabusa-cloud/iox/blob/v0.4.2/semantics.go#L11-L81) · [Multicast](../../multicast_unix.go#L32-L43) · [Wait](../../cqe_view_unix.go#L256-L289) · [CompletionError](../../errors.go#L206-L221) · [Stream outcomes](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription_backend.go#L61-L88)

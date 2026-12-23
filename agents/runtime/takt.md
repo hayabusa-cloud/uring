@@ -16,8 +16,8 @@ Serialize loop methods. Give each live one-shot submission a unique token. Copy 
 
 | Surface | Contract |
 |---------|----------|
-| `Step` | Evaluate to a result or the first suspension |
-| `Advance`, `AdvanceSuspension` | A nil dispatch error or `ErrMore` resumes the suspension. Would-block or failure returns it unchanged. The dispatcher accounts for any partial progress. [Manual dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/step.go#L27-L36) |
+| `Step` | Evaluate a `kont.Expr` to a result or the first suspension |
+| `Advance`, `AdvanceSuspension` | A nil dispatch error or `ErrMore` resumes the suspension. Would-block or failure returns it unchanged. The dispatcher accounts for any partial progress. [Manual dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/step.go#L21-L53) |
 | `Exec` conveniences | Caller-selected loop with retry/backoff |
 | `Loop` | Reserve a slot before evaluating the computation. Return a completed result or queue the reached suspension for `Poll` |
 | `SubscriptionLoop` | Each event carries the original route's `RouteID`, including its token and generation |
@@ -36,7 +36,7 @@ A `Backend.Submit` error means the backend accepted no work for that offer.
 | `Backend.Poll` returns `(0, iox.ErrWouldBlock)` | The loop keeps admitted tokens live. Poll again for their replies. |
 | A matched `Completion.Err` is `iox.ErrWouldBlock` | The loop retires the token and reoffers the suspension on a later poll. Use this only for a retired request with no reply or hidden progress. [Loop dispatch](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L189-L221) |
 
-With only deferred work, a healthy loop can report `Pending() > 0` and `Ready() == false`. Arrange a backend wake or retry deadline before parking the ring owner. [Local admission](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L75-L125) · [Readiness and polling](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L135-L148)
+Both an empty backend poll and a matched would-block completion can yield [`(nil, nil)` from `Loop.Poll`](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L241-L245), `Pending() > 0` and `Ready() == false`. Only the matched completion retires a token. On a healthy loop, poll again if `Ready()` is true. Otherwise, with work pending, arrange a backend wake or retry deadline before parking. [Local admission](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L75-L125) · [Readiness and polling](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L135-L148)
 
 ### Submit Multicast as One Operation
 
@@ -48,7 +48,7 @@ Keep the remaining targets and payload valid across polls. Report send failures 
 
 Backend submission errors other than would-block abort the loop. Return a valid completion batch with a nil poll error before reporting any subsequent poll failure.
 
-For success or ordinary failure, `Completion.ResumeValue()` must supply the reply, including any operation error. `Loop` resumes once and schedules any successor for a later poll. Completion `ErrMore` fails the one-shot loop. [Backend contract](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/backend.go#L63-L87)
+For success or ordinary failure, `Completion.ResumeValue()` must supply the reply, including any operation error. `Loop` resumes once and schedules any successor for a later poll. A completion with `iox.ErrMore` fails the one-shot loop with `takt.ErrUnsupportedMultishot`. [Backend contract](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/backend.go#L63-L87)
 
 For the [stream write](kont.md#continue-a-stream-write), return `takt.Completion{Token: token, Value: cqe.Res, Err: cqe.Err()}` after matching the token. Here a terminal `-EAGAIN` means no bytes moved and the send can be offered again. The caller receives ordinary errors such as `-EPIPE` in the signed reply.
 
@@ -62,7 +62,7 @@ Set `StreamCompletion.More` from [request liveness](iox.md#what-more-keeps-live)
 | `SubscriptionLoop.Poll` | Borrowed until the next `Poll` or `Drain` on that subscription loop |
 | `Loop.Run` | Owned result slice, possibly partial alongside failure |
 
-Copy retained elements before the borrow expires. Copies share any referenced payload. On fatal failure, completed results can precede the stored error. The backend needs an owner for undelivered resources even if `ResumeValue()` never runs. An ordinary accept returns a process fd in `Res`. A Unix-socket `RecvMsg` can deliver fds in the control buffer. [Received descriptors](../boundary/files.md#receive-file-descriptors-on-a-unix-socket) · [One-shot poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L143-L155) · [Subscription poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription.go#L92-L100)
+Copy retained elements before the borrow expires. Copies share any referenced payload. On fatal failure, completed results can precede the stored error. The backend needs an owner for undelivered resources even if `ResumeValue()` never runs. An ordinary accept returns a process fd in `Res`. A Unix-socket `RecvMsg` can deliver fds in the control buffer. [Received descriptors](../boundary/files.md#receive-file-descriptors-on-a-unix-socket) · [One-shot poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/loop.go#L143-L155) · [Subscription poll](https://github.com/hayabusa-cloud/takt/blob/v0.3.1/subscription.go#L93-L100)
 
 ### Drain and Ownership
 

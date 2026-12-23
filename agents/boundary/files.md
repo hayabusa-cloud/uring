@@ -20,6 +20,8 @@ The Go registration methods use zero file tags. If you supply a nonzero tag thro
 
 ## Accepted Sockets
 
+For a [`sock.TCPListener`](https://github.com/hayabusa-cloud/sock/blob/v0.3.6/examples/AGENTS.md#uring-handoff), `fd := ln.FD().Raw()` borrows the listener fd. If `ring.Accept(uring.ForFD(fd))` returns `nil`, keep `ln` open through the matching CQE. If [`Wait` returns `(0, iox.ErrWouldBlock)`](sqe-cqe.md#wait-results), poll again. Resubmitting would queue another accept.
+
 | Matched accept | Successful `Res` | Caller owns |
 |----------------|------------------|-------------|
 | Ordinary accept, including multishot | Process fd, including zero | One socket to transfer or close |
@@ -36,7 +38,7 @@ A matched positive `Res` means Linux queued the rights with the first bytes. Aft
 
 ## Receive File Descriptors on a Unix Socket
 
-On a Unix socket, each fd delivered through `SCM_RIGHTS` refers to the same open file description as the sender’s fd. The receiver owns the new descriptor. Leave `IOSQE_CQE_SKIP_SUCCESS` clear on `RecvMsg`. On its matched success, `Res` counts payload bytes and `msg.Controllen` reports the control bytes returned, including any padding. On amd64 and arm64, complete one-fd and two-fd messages can both report 24 control bytes. Read the installed fds with `sock.ParseUnixRights(control[:msg.Controllen])` before reusing the header or control buffer. [Unix socket ancillary data](https://man7.org/linux/man-pages/man7/unix.7.html) · [Control parser](https://github.com/hayabusa-cloud/sock/blob/v0.3.5/scm_rights_linux.go#L87-L121) · [Package round trip](../../sendmsg_header_linux_test.go#L231)
+On a Unix socket, each fd delivered through `SCM_RIGHTS` refers to the same open file description as the sender’s fd. The receiver owns the new descriptor. Leave `IOSQE_CQE_SKIP_SUCCESS` clear on `RecvMsg`. On its matched success, `Res` counts payload bytes and `msg.Controllen` reports the control bytes returned, including any padding. On amd64 and arm64, complete one-fd and two-fd messages can both report 24 control bytes. Read the installed fds with `sock.ParseUnixRights(control[:msg.Controllen])` before reusing the header or control buffer. [Unix socket ancillary data](https://man7.org/linux/man-pages/man7/unix.7.html) · [Control parser](https://github.com/hayabusa-cloud/sock/blob/v0.3.6/scm_rights_linux.go#L87-L121) · [Package round trip](../../sendmsg_header_linux_test.go#L231)
 
 A successful `RecvMsg` on a Linux `AF_UNIX` datagram carrying three fds and no payload reports `Res == 0`. To accept at most one fd, set `msg.Controllen` to `uint64(sock.CmsgLen(4))` (20 bytes). On amd64 and arm64, `sock.CmsgSpace(4)` rounds up to 24 bytes and can fit two fds. In either case Linux sets `MSG_CTRUNC` and drops the undelivered references. If the protocol requires all three, close every installed fd before requesting a new transfer. [Control-length test](../../sendmsg_header_linux_test.go#L529) · [Linux descriptor installation and truncation](https://github.com/torvalds/linux/blob/v6.18/net/core/scm.c#L349-L404) · [Local endpoint handoff](../recipes/protocol.md#hand-off-received-file-descriptors)
 
