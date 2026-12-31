@@ -6,7 +6,7 @@ Use `tempo` when the next caller action depends on earlier events. A completed w
 
 ## Owns
 
-A residual is a value representing the state after the events observed so far. `Step(event)` returns its successor. `Observe()` reads the current decision inputs. The caller obtains and orders events, matches CQEs, drives I/O and owns resources. [Residual contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.2/residual.go#L7-L21)
+A residual is a value representing the state after the events observed so far. `Step(event)` returns its successor. `Observe()` reads the current decision inputs. The caller obtains and orders events, matches CQEs, drives I/O and owns resources. [Residual contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.3/residual.go#L7-L21)
 
 ## Inputs and Preconditions
 
@@ -14,7 +14,7 @@ Give each policy an owner and an initial state. Feed it events for the same comm
 
 ## Track a Write Receipt
 
-Two matched send CQEs report 2 bytes each for `PI` and `NG`. The pending `sess.Send` carries a receipt for four bytes written. The latest grant or revocation determines permission to publish. Once shutdown begins, publication stays closed.
+Two send CQEs report two bytes each for `PI` and `NG`. The pending `sess.Send` carries a receipt for four bytes written. A revoked grant can be renewed, so the grant check returns `Hold` while permission is absent. Once shutdown starts, the shutdown check always returns `Reject`.
 
 ```go
 type receiptEvent uint8
@@ -37,12 +37,23 @@ func (g receiptGrant) Step(e receiptEvent) receiptGrant {
 	return g
 }
 
-func (g receiptGrant) Observe() bool { return bool(g) }
+func (g receiptGrant) Observe() cove.Decision {
+	if g {
+		return cove.Permit
+	}
+	return cove.Hold
+}
 
 type receiptStopped bool
 
 func (s receiptStopped) Step(e receiptEvent) receiptStopped { return s || e == stopReceipts }
-func (s receiptStopped) Observe() bool                      { return bool(s) }
+
+func (s receiptStopped) Observe() cove.Decision {
+	if s {
+		return cove.Reject
+	}
+	return cove.Permit
+}
 ```
 
 Initialize the policy before the first event. One owner serializes updates with attempts to enqueue the [completed receipt](../recipes/protocol.md#deliver-a-write-receipt). Here the peer's queue is full at the first attempt.
@@ -50,14 +61,14 @@ Initialize the policy before the first event. One owner serializes updates with 
 ```go
 policy := tempo.Both(receiptGrant(false), receiptStopped(false))
 policy = policy.Step(grantReceipt)
-next, attempted, err := tryReceipt(ep, pending, policy.Observe())
+next, decision, err := tryReceipt(ep, pending, policy.Observe())
 ```
 
 ## Outputs and Ownership
 
-The first attempt returns `(pending, true, iox.ErrWouldBlock)`. Keep `next`. Apply `policy = policy.Step(revokeReceipt)`, then let the peer free a slot. The same call with the new observation returns `(pending, false, nil)`. Space is available but permission has changed.
+The first attempt returns `(pending, cove.Permit, iox.ErrWouldBlock)`. Keep `next`. Apply `policy = policy.Step(revokeReceipt)` and let the peer free a slot. Retrying with `next` and the fresh observation returns `(pending, cove.Hold, nil)`. The queue now has space, but permission has changed.
 
-After `grantReceipt`, retry the pending send. After `stopReceipts`, even a later grant leaves `Observe().Right` true. Discard the unsent action when delivery ends. In every case the socket write already accounts for four bytes. [Receipt outcomes](../recipes/protocol.md#deliver-a-write-receipt)
+If permission returns, apply `policy = policy.Step(grantReceipt)` and retry the same send. If shutdown comes first, apply `policy = policy.Step(stopReceipts)`. The combined decision is now `Reject` even while the grant check says `Hold`. Discard the pending send. A later grant cannot reopen publication. [Receipt outcomes](../recipes/protocol.md#deliver-a-write-receipt)
 
 ## Cost Obligations
 
@@ -65,4 +76,4 @@ Keep one current product per independently governed receipt or route. `Both` ste
 
 ## Sources
 
-The example uses `tempo` v0.1.2. [Product contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.2/product.go#L13-L45) · [Context checks](cove.md#outputs-and-ownership)
+The example uses `tempo` v0.1.3. [Product contract](https://github.com/hayabusa-cloud/tempo/blob/v0.1.3/product.go#L13-L45) · [Context checks](cove.md#outputs-and-ownership)

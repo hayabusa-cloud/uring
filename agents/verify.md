@@ -29,10 +29,15 @@ Test failed guards, exhausted capacity, unavailable features, partial admission,
 
 When combining [runtime roles](runtime/INDEX.md), vary one condition at a time. Check socket bytes and peer receipt counts independently.
 
-- A refused [send](runtime/cove.md#guard-a-send) leaves the bytes unsent.
+- Fill the SQ before a [guarded send](runtime/cove.md#guard-a-send). Expect `Permit` and `iox.ErrWouldBlock` with no send admitted. Drive the ring and retry the same part.
 - When [`Backend.Poll`](runtime/takt.md#drive-a-deferred-request) returns `(0, iox.ErrWouldBlock)`, the loop keeps admitted tokens live.
-- In the [write example](recipes/protocol.md#deliver-a-write-receipt), `Loop.Poll` can retire the token for `PI` and leave `NG` ready to submit without returning a receipt. If `Ready()` is true, poll again.
-- A blocked receipt leaves only local delivery pending.
+- Leave one SQ slot for a [multicast](runtime/takt.md#submit-multicast-as-one-operation) to A and B. Expect one accepted target and `iox.ErrWouldBlock`. Test both retry policies. Each peer must receive exactly one datagram.
+- Run the [write example](recipes/protocol.md#deliver-a-write-receipt) alone. After a reply of 2 for `PI`, check that `Loop.Poll` returns a non-nil empty slice and `Ready()` is true. The next offer is `NG`. Test the first continuation separately with a short count of 1 (next offer `IN`) and an invalid count of 3 (error, zero bytes credited).
+- Queue `DATA` behind `PING` on the same stream. Revoke the grant after `PI` and check that `NG` waits for renewal. Submit `DATA` only after `PING` succeeds. Expect `PINGDATA` at the peer and `Written == 4` with `Err == nil` for both writes. Counts alone cannot detect interleaving.
+- On an unframed stream with `NG` pending, revoke the grant and expect `Hold`. Replace the route with a new generation on the same fd and token. Expect `Reject`, two bytes written and no `NG` on the socket. A new write on the replacement route should still succeed.
+- Run the [receipt checks](recipes/protocol.md#validate) with renewal and with shutdown before and after enqueue. Expect one `PING` per run and a receipt only for a successful enqueue.
+- Close the sender with an empty queue. Check that `sess.Advance` returns the same pending receive with `iox.ErrWouldBlock`. Discard it.
+- Fail a receiver before and after it dequeues an [fd list](recipes/protocol.md#hand-off-received-file-descriptors). Check that every fd closes once, after its last use.
 
 ## Evidence
 
