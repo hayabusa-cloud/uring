@@ -10,7 +10,7 @@ For a default ring, lock the owner to its OS thread before `Start` and serialize
 
 ## Admission
 
-Keep the pending action, operands and original route together. Bound pending storage and decide how to handle a full queue. For a guarded submission, check the current binding with `cove.Need` before each offer, including a short write's suffix. [Guard a send](../runtime/cove.md#guard-a-send)
+Keep the pending action, operands and original route together. Bound pending storage and decide how to handle a full queue. Before each offer, including a short write's suffix, [check the original route and current grant](../runtime/cove.md#guard-a-send).
 
 | Observation | Next action |
 |-------------|-------------|
@@ -25,7 +25,7 @@ If a computation already reached a suspension, restarting it can repeat earlier 
 
 Drive submission and reap into a nonempty destination. An empty poll leaves deferred work with the caller. Revisit due submissions before the next poll. Use the caller's `iox.Backoff` when the turn advances no work and reaps zero CQEs. [Wait modes](../boundary/sqe-cqe.md#observation) · [Backoff](../boundary/integration.md#waiting-and-backoff)
 
-Dispatch every entry to its owner. For a matched reply, keep the result and flags. Copy borrowed fields before reusing their target. If delivery requires permission, check the pending suspension with `cove.CheckSuspension`. On refusal, keep the suspension and any resource the completion returned. [Completion origin](../boundary/sqe-cqe.md#completion-origin) · [Completion retention](../boundary/sqe-cqe.md#completion-retention) · [Guarded dispatch](../runtime/cove.md#outputs-and-ownership)
+Dispatch every entry to its owner. For a matched reply, keep the result and flags. Copy borrowed fields before reusing their target. If delivery requires permission, use `step.ResumeIf` from `code.hybscloud.com/cove/step` with the live suspension and the reply. On refusal, retain both, including any returned resources. [Completion origin](../boundary/sqe-cqe.md#completion-origin) · [Completion retention](../boundary/sqe-cqe.md#completion-retention) · [Guarded dispatch](../runtime/cove.md#outputs-and-ownership)
 
 For a positive short stream write, advance by the reported byte count. On a Unix stream, any `SCM_RIGHTS` went with the prefix. Omit them when sending the remaining bytes. [Descriptor passing](../boundary/files.md#send-file-descriptors-on-a-unix-stream)
 
@@ -37,6 +37,6 @@ Deliver success or failure once. If resuming a suspension, keep its successor. R
 
 Check success/failure, pre-admission would-block, partial admission, stale identity, retained completion, and [teardown with accepted work](lifecycle.md).
 
-For a guarded write on a socket pair, offer `PI` and retain `NG`. Revoke after admission and reap the two-byte result. A renewed grant on the original route permits the peer to receive `PING` once. Replacing the generation before retry leaves the peer with `PI`.
+On a socket pair, offer `PI` and retain `NG`. Revoke permission after admission and reap the two-byte result. Check that `NG` waits on `Hold`. Renew the grant on the original route and expect `PING` once. Repeat with the same fd and token but a new generation. Expect `Reject` and only `PI` on the wire.
 
 On a Unix stream with a small send buffer, pass a pipe writer with a payload large enough to produce a short send. Read the prefix, send the remaining bytes and check that the peer receives the whole payload and exactly one fd.

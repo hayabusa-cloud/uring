@@ -17,6 +17,8 @@ A successful local send reports what the kernel accepted. A claim that the peer 
 
 ## Stream Framing
 
+Keep each frame's bytes together across short sends and retries. If a write fails partway through a frame, follow the protocol's recovery procedure or close the stream. Changing the route generation cannot retract the prefix.
+
 Feed the decoder bytes in stream order. A caller can do this by decoding each ordinary receive before issuing the next on that socket. A frame can span several receives, and one receive can contain several frames. `IORING_CQE_F_MORE` describes the request. The decoder identifies frame boundaries. A whole-message endpoint advances when it accepts the completed payload. [Linux I/O ordering](https://man7.org/linux/man-pages/man7/io_uring.7.html) · [Protocol recipe](../recipes/protocol.md#drive-one-action)
 
 For an ordinary stream receive, process a short positive result even with `MSG_WAITALL`. With the local read side open, a zero result signals EOF when the request asked for at least one byte. A zero-length request can return zero while data is queued. [Receive shape](encoding.md#receive-shape) · [Linux recv(2)](https://man7.org/linux/man-pages/man2/recv.2.html#RETURN_VALUE)
